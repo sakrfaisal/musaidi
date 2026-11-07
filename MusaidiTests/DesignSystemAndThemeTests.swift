@@ -115,4 +115,10 @@ import UIKit
         #expect(customModifier.minWidth == 50)
         #expect(customModifier.minHeight == 60)
     }
+
+    // MARK: - Navigation Indicator & Accessibility Tests (R-01)
+
+    @Test func testItemSummaryInstantiationAndRTLChevronSymbol() {
+        #expect(UIImage(systemName: "chevron.forward") != nil)
+    }
 }

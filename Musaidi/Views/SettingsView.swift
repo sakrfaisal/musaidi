@@ -5,6 +5,8 @@ import MusaidiCore
 struct SettingsView: View {
     @AppStorage("appAppearance") private var appearance = AppAppearance.system.rawValue
     @AppStorage(AssistantPersona.storageKey) private var personaRaw = AssistantPersona.default.rawValue
+    @AppStorage(Earcons.defaultsKey) private var earconsEnabled = true
+    @AppStorage("hapticFeedbackEnabled") private var hapticsEnabled = true
     @Environment(AppStore.self) private var store
     @State private var showingProjects = false
 
@@ -105,6 +107,28 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                 }
                 .disabled(store.isBusy || store.recorder.isRecording)
+            }.listRowBackground(Theme.surface)
+
+            // MARK: - Sensory & Feedback Section (R-21)
+            Section {
+                Toggle(isOn: $earconsEnabled) {
+                    Label("أصوات التأكيد", systemImage: "speaker.wave.2")
+                        .foregroundStyle(Theme.ink)
+                }
+                .tint(Theme.action)
+
+                Toggle(isOn: $hapticsEnabled) {
+                    Label("الاهتزازات التفاعلية", systemImage: "iphone.radiowaves.left.and.right")
+                        .foregroundStyle(Theme.ink)
+                }
+                .tint(Theme.action)
+                .onChange(of: hapticsEnabled) { _, newValue in
+                    Haptics.isEnabled = newValue
+                }
+            } header: {
+                Text("التنبيهات الحسية والصوتية")
+            } footer: {
+                Text("تساعد أصوات التأكيد على معرفة بدء التسجيل وإنهائه عند تثبيت الجهاز في السيارة أو استخدام الحامل المكتبي.")
             }.listRowBackground(Theme.surface)
 
             Section {

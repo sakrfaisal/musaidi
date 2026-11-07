@@ -123,10 +123,11 @@ struct ItemSummary: View {
 
                     Spacer(minLength: 4)
 
-                    Image(systemName: "chevron.backward")
+                    Image(systemName: "chevron.forward")
                         .font(.caption2.bold())
                         .foregroundStyle(Theme.border)
                         .padding(.top, 4)
+                        .accessibilityHidden(true)
                 }
 
                 if let due = item.due {

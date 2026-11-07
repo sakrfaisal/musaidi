@@ -25,7 +25,7 @@ struct PendingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                if capture.state == .processing || capture.state == .recording { ProgressView() }
+                if capture.state == .processing || capture.state == .recording || (capture.state == .committing && store.isSaving) { ProgressView() }
                 else { Image(systemName: capture.state == .rejected ? "exclamationmark.bubble" : "clock") }
                 Text(capture.state.label).font(.headline)
                 Spacer()

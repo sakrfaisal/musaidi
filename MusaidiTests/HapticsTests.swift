@@ -132,6 +132,48 @@ import Foundation
         Haptics.isEnabled = true
     }
 
+    // MARK: - Acoustic Confirmation Earcons Tests (R-21)
+
+    @Test func testEarconsTriggersAndSoundIDs() {
+        Earcons.lastPlayedSound = nil
+        Earcons.playRecordStart()
+        #expect(Earcons.lastPlayedSound == .recordStart)
+        #expect(Earcons.recordStartSoundID == 1113)
+
+        Earcons.lastPlayedSound = nil
+        Earcons.playRecordStop()
+        #expect(Earcons.lastPlayedSound == .recordStop)
+        #expect(Earcons.recordStopSoundID == 1114)
+
+        Earcons.lastPlayedSound = nil
+        Earcons.playRecordCancel()
+        #expect(Earcons.lastPlayedSound == .recordCancel)
+        #expect(Earcons.recordCancelSoundID == 1115)
+
+        Earcons.lastPlayedSound = nil
+        Earcons.playSuccess()
+        #expect(Earcons.lastPlayedSound == .success)
+        #expect(Earcons.successSoundID == 1025)
+
+        Earcons.lastPlayedSound = nil
+        Earcons.playWarning()
+        #expect(Earcons.lastPlayedSound == .warning)
+        #expect(Earcons.warningSoundID == 1053)
+    }
+
+    @Test func testEarconsDefaultsAndToggle() {
+        #expect(Earcons.defaultsKey == "acousticEarconsEnabled")
+
+        Earcons.isEnabled = false
+        #expect(Earcons.isEnabled == false)
+        Earcons.lastPlayedSound = nil
+        Earcons.playRecordStart()
+        #expect(Earcons.lastPlayedSound == .recordStart)
+
+        Earcons.isEnabled = true
+        #expect(Earcons.isEnabled == true)
+    }
+
     // MARK: - VoiceOver Accessibility Announcements
 
     @Test func testVoiceOverRecordStartAnnouncement() {

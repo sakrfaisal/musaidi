@@ -9,6 +9,7 @@ struct HomeView: View {
     }
     @Environment(AppStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \SavedItem.createdAt, order: .reverse) private var items: [SavedItem]
     @Query(sort: \Capture.createdAt, order: .reverse) private var captures: [Capture]
     @ScaledMetric(relativeTo: .largeTitle) private var microphoneSize = 42
@@ -50,11 +51,15 @@ struct HomeView: View {
                     Button {
                         typing = false
                         Haptics.prepareRecordStart()
-                        _ = withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                        _ = withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78)) {
                             Task { await store.toggleRecording() }
                         }
                     } label: {
-                        HeroRecordButtonContent(recorder: store.recorder, microphoneSize: microphoneSize)
+                        HeroRecordButtonContent(
+                            recorder: store.recorder,
+                            isProcessing: store.isProcessing || store.isSaving,
+                            microphoneSize: microphoneSize
+                        )
                             .foregroundStyle(store.recorder.isRecording ? .white : Theme.onAction)
                             .padding(.vertical, 24)
                             .padding(.horizontal, 16)
@@ -72,9 +77,19 @@ struct HomeView: View {
                                 .transition(.opacity)
                         }
                     }
-                    .animation(.spring(response: 0.38, dampingFraction: 0.78), value: store.recorder.isRecording)
-                    .disabled(!store.canAcceptCapture && !store.recorder.isRecording)
-                    .accessibilityHint("يحفظ التسجيل على جهازك أولًا. دقيقتان كحد أقصى.")
+                    .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78), value: store.recorder.isRecording)
+                    .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78), value: store.isProcessing || store.isSaving)
+                    .disabled((!store.canAcceptCapture && !store.recorder.isRecording) || store.isProcessing || store.isSaving)
+                    .accessibilityLabel(
+                        store.recorder.isRecording ? "إيقاف التسجيل وإرساله" :
+                        (store.isProcessing || store.isSaving) ? "جارٍ فهم التسجيل وترتيبه…" :
+                        "سجّل بصوتك"
+                    )
+                    .accessibilityHint(
+                        store.recorder.isRecording ? "إيقاف التسجيل وإرساله للمعالجة" :
+                        (store.isProcessing || store.isSaving) ? "جارٍ فهم التسجيل وترتيبه، يرجى الانتظار" :
+                        "يحفظ التسجيل على جهازك أولًا. دقيقتان كحد أقصى."
+                    )
 
                     // Feature 15: Quick Voice Action / Prompt Chips
                     QuickPromptChipsView(
@@ -96,8 +111,10 @@ struct HomeView: View {
                         }.accessibilityLabel("إرسال النص")
                             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.canAcceptCapture || store.recorder.isRecording)
                     }.musaidiCard()
-                    Text(store.connectivity.isOnline ? "الصوت والنص يُرسلان إلى Gemini للفهم." : "أنت بلا اتصال. سنحتفظ بمحاولتك ونعالجها عند عودة الشبكة.")
-                        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    if store.connectivity.isOnline {
+                        Text("الصوت والنص يُرسلان إلى Gemini للفهم.")
+                            .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
 
                 if !Config.isConfigured {
@@ -155,6 +172,13 @@ struct HomeView: View {
                 }
             }.padding(20)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !store.connectivity.isOnline {
+                OfflineStatusBanner()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: store.connectivity.isOnline)
         .background(Theme.background).navigationTitle("مساعدي").navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .sheet(item: $editingResult) { target in ItemEditor(id: target.id, draft: target.draft) }
@@ -469,6 +493,37 @@ struct TodayProductivityHighlightsCard: View {
     }
 }
 
+// MARK: - Offline Status Banner Component (R-18)
+
+struct OfflineStatusBanner: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Theme.warning)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("أنت بلا اتصال بالإنترنت")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.ink)
+
+                Text("تسجيلاتك تُحفظ بأمان محليًا، وتُعالج تلقائيًا عند عودة الشبكة.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Theme.surface.overlay(Theme.warning.opacity(0.08)))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("تنبيه: أنت بلا اتصال بالإنترنت. تسجيلاتك تُحفظ بأمان محليًا وتُعالج تلقائيًا عند عودة الشبكة.")
+    }
+}
+
 // MARK: - Recording Subviews
 
 private struct RecordingTimerBadge: View {
@@ -482,6 +537,7 @@ private struct RecordingTimerBadge: View {
 
 private struct HeroRecordButtonContent: View {
     let recorder: AudioRecorder
+    let isProcessing: Bool
     let microphoneSize: CGFloat
 
     var body: some View {
@@ -502,6 +558,21 @@ private struct HeroRecordButtonContent: View {
 
                 RecordingTimerBadge(recorder: recorder)
                     .transition(.opacity)
+            } else if isProcessing {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(Theme.onAction)
+                    .transition(.scale.combined(with: .opacity))
+
+                Text("جارٍ فهم التسجيل وترتيبه…")
+                    .font(.headline)
+                    .foregroundStyle(Theme.onAction)
+                    .transition(.opacity)
+
+                Text("لحظات ويظهر في قائمتك")
+                    .font(.caption)
+                    .foregroundStyle(Theme.onAction.opacity(0.8))
+                    .transition(.opacity)
             } else {
                 Image(systemName: "mic.fill")
                     .font(.system(size: microphoneSize, weight: .medium))
@@ -517,6 +588,7 @@ private struct HeroRecordButtonContent: View {
 // MARK: - Audio Waveform Visualizer Component
 
 struct AudioWaveformVisualizer: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let recorder: AudioRecorder?
     private let explicitLevel: Float?
     private let explicitIsRecording: Bool
@@ -563,7 +635,7 @@ struct AudioWaveformVisualizer: View {
                     .fill(Color.white.opacity(index == 3 ? 1.0 : 0.88))
                     .frame(width: barWidth, height: barHeight(for: index, level: currentLevel))
                     .animation(
-                        .spring(response: 0.14, dampingFraction: 0.65)
+                        reduceMotion ? nil : .spring(response: 0.14, dampingFraction: 0.65)
                             .delay(Double(abs(index - 3)) * 0.015),
                         value: currentLevel
                     )
@@ -572,6 +644,7 @@ struct AudioWaveformVisualizer: View {
         .frame(height: maxHeight)
         .accessibilityHidden(true)
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
                 ambientPhase = 1.0
             }
@@ -599,6 +672,7 @@ struct AudioWaveformVisualizer: View {
 // MARK: - Hero Breathing Halo Component
 
 struct HeroBreathingHalo: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let recorder: AudioRecorder?
     private let explicitLevel: Float?
     @State private var isBreathing = false
@@ -639,6 +713,7 @@ struct HeroBreathingHalo: View {
         }
         .allowsHitTesting(false)
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
                 isBreathing = true
             }

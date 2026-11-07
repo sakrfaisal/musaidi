@@ -2,6 +2,9 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(AudioToolbox)
+import AudioToolbox
+#endif
 
 // MARK: - Multisensory Haptics Engine
 
@@ -53,6 +56,7 @@ public enum Haptics {
         #if DEBUG
         lastPlayedFeedback = .recordStart
         #endif
+        Earcons.playRecordStart()
         guard isSupported, isEnabled else { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let generator = UIImpactFeedbackGenerator(style: .medium)
@@ -66,6 +70,7 @@ public enum Haptics {
         #if DEBUG
         lastPlayedFeedback = .recordStop
         #endif
+        Earcons.playRecordStop()
         guard isSupported, isEnabled else { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let generator = UIImpactFeedbackGenerator(style: .light)
@@ -79,6 +84,7 @@ public enum Haptics {
         #if DEBUG
         lastPlayedFeedback = .success
         #endif
+        Earcons.playSuccess()
         guard isSupported, isEnabled else { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let generator = UINotificationFeedbackGenerator()
@@ -92,6 +98,7 @@ public enum Haptics {
         #if DEBUG
         lastPlayedFeedback = .warning
         #endif
+        Earcons.playWarning()
         guard isSupported, isEnabled else { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let generator = UINotificationFeedbackGenerator()
@@ -136,6 +143,76 @@ public enum Haptics {
         let generator = UINotificationFeedbackGenerator()
         generator.prepare()
         generator.notificationOccurred(.warning)
+        #endif
+    }
+}
+
+// MARK: - Acoustic Earcons Engine (R-21)
+
+@MainActor
+public enum Earcons {
+    public static let defaultsKey = "acousticEarconsEnabled"
+
+    public static var isEnabled: Bool {
+        get {
+            if let override = _overrideEnabled { return override }
+            let defaults = UserDefaults.standard
+            if defaults.object(forKey: defaultsKey) == nil {
+                return true // Default enabled
+            }
+            return defaults.bool(forKey: defaultsKey)
+        }
+        set {
+            _overrideEnabled = newValue
+        }
+    }
+    private static var _overrideEnabled: Bool?
+
+    public enum SoundType: Equatable, Sendable {
+        case recordStart
+        case recordStop
+        case recordCancel
+        case success
+        case warning
+    }
+
+    #if DEBUG
+    public static var lastPlayedSound: SoundType?
+    #endif
+
+    public static let recordStartSoundID: SystemSoundID = 1113 // begin_record.caf
+    public static let recordStopSoundID: SystemSoundID = 1114  // end_record.caf
+    public static let recordCancelSoundID: SystemSoundID = 1115 // jbl_cancel.caf
+    public static let successSoundID: SystemSoundID = 1025     // payment_success.caf
+    public static let warningSoundID: SystemSoundID = 1053     // buzz.caf
+
+    public static func playRecordStart() {
+        play(recordStartSoundID, type: .recordStart)
+    }
+
+    public static func playRecordStop() {
+        play(recordStopSoundID, type: .recordStop)
+    }
+
+    public static func playRecordCancel() {
+        play(recordCancelSoundID, type: .recordCancel)
+    }
+
+    public static func playSuccess() {
+        play(successSoundID, type: .success)
+    }
+
+    public static func playWarning() {
+        play(warningSoundID, type: .warning)
+    }
+
+    private static func play(_ soundID: SystemSoundID, type: SoundType) {
+        #if DEBUG
+        lastPlayedSound = type
+        #endif
+        guard isEnabled else { return }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        AudioServicesPlaySystemSound(soundID)
         #endif
     }
 }
