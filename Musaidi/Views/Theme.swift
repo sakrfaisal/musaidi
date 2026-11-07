@@ -30,7 +30,7 @@ extension Color {
 
 enum Theme {
     // Arabic language and Gregorian dates, with Western Arabic numerals throughout.
-    static let locale = Locale(identifier: "ar_SA@numbers=latn")
+    static let locale = MusaidiDateFormatter.locale
     static let ink = Color.adaptive(light: 0x19353E, dark: 0xE5F0F3)
     static let blue = Color.adaptive(light: 0x146477, dark: 0x79CDDE)
     static let background = Color.adaptive(light: 0xF0F5F7, dark: 0x101D24)
@@ -64,9 +64,7 @@ enum Theme {
     }
 
     static func date(_ date: Date) -> String {
-        var style = Date.FormatStyle(locale: Theme.locale, calendar: Calendar(identifier: .gregorian))
-        style = style.weekday(.wide).day().month(.wide).hour().minute()
-        return date.formatted(style)
+        MusaidiDateFormatter.format(date)
     }
 }
 

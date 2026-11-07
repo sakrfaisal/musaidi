@@ -71,113 +71,18 @@ enum CaptureState: String {
     }
 
     /// Structured summary or bullet list for display.
-    /// Returns `notes` if present; otherwise, if the transcript contains listed items
-    /// (e.g. "أولاً", "ثانياً", numbers, or bullet points), extracts them into a clean bulleted list.
+    /// Returns `notes` if present; otherwise, if the transcript contains listed items,
+    /// extracts them into a clean bulleted list via `StructuredNotesExtractor`.
     var displayNotes: String? {
         if let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             return notes
         }
-        return SavedItem.extractStructuredNotes(from: transcript)
+        return StructuredNotesExtractor.extractChecklist(from: transcript)
     }
 
+    /// Backward-compatibility forwarder delegating to `StructuredNotesExtractor.extractChecklist(from:)`.
     static func extractStructuredNotes(from raw: String) -> String? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count > 15 else { return nil }
-
-        // 1. Check for standard bullet points or numbered lines
-        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        var bulletItems: [String] = []
-        for line in lines {
-            let pattern = #"^(?:[-*•]|\d+[\.\-\)])\s*(.*)"#
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(line.startIndex..., in: line)
-                if let match = regex.firstMatch(in: line, range: range), match.numberOfRanges >= 2,
-                   let contentRange = Range(match.range(at: 1), in: line) {
-                    let content = line[contentRange].trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !content.isEmpty {
-                        bulletItems.append(content)
-                    }
-                }
-            }
-        }
-        if bulletItems.count >= 2 {
-            return bulletItems.map { "- [ ] \($0)" }.joined(separator: "\n")
-        }
-
-        // 2. Check for Arabic ordinals: أولاً, ثانياً, ثالثاً, رابعاً, خامساً ...
-        let ordinals = [
-            #"(?:أولاً|اولا|النقطة الأولى|الشيء الأول)"#,
-            #"(?:ثانياً|ثانيا|النقطة الثانية|الشيء الثاني)"#,
-            #"(?:ثالثاً|ثالثا|النقطة الثالثة|الشيء الثالث)"#,
-            #"(?:رابعاً|رابعا|النقطة الرابعة|الشيء الرابع)"#,
-            #"(?:خامساً|خامسا|النقطة الخامسة|الشيء الخامس)"#,
-            #"(?:سادساً|سادسا)"#,
-            #"(?:سابعاً|سابعا)"#,
-            #"(?:ثامناً|ثامنا)"#,
-            #"(?:تاسعاً|تاسعا)"#,
-            #"(?:عاشراً|عاشرا)"#
-        ]
-
-        var found: [(start: Int, end: Int, index: Int)] = []
-        let nsText = text as NSString
-        for (idx, ordPattern) in ordinals.enumerated() {
-            let pattern = #"(?:^|[،.\s])"# + ordPattern + #"[\s:،\-]+"#
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-                if let first = matches.first {
-                    found.append((first.range.location, first.range.location + first.range.length, idx))
-                }
-            }
-        }
-
-        if !found.isEmpty {
-            found.sort(by: { $0.start < $1.start })
-            var points: [String] = []
-            for i in 0..<found.count {
-                let startPos = found[i].end
-                let endPos = (i + 1 < found.count) ? found[i + 1].start : nsText.length
-                if endPos > startPos {
-                    var segment = nsText.substring(with: NSRange(location: startPos, length: endPos - startPos))
-                    segment = segment.trimmingCharacters(in: CharacterSet(charactersIn: " ،.-:\t\n"))
-                    let fillerPattern = #"^(?:أنه|انه|إن|ان|وهو|وهي|كمان|برضه|أيضاً|ايضا)\s+"#
-                    if let fillerRegex = try? NSRegularExpression(pattern: fillerPattern) {
-                        segment = fillerRegex.stringByReplacingMatches(in: segment, range: NSRange(location: 0, length: (segment as NSString).length), withTemplate: "")
-                    }
-                    segment = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !segment.isEmpty {
-                        points.append(segment)
-                    }
-                }
-            }
-            if !points.isEmpty {
-                return points.map { "- [ ] \($0)" }.joined(separator: "\n")
-            }
-        }
-
-        // 3. Check for inline digits: 1 - ... 2 - ... or 1: ... 2: ...
-        let digitPattern = #"(?:^|[،.\s])(?:[1-9]|[\u0661-\u0669])[\s:،\-]+"#
-        if let regex = try? NSRegularExpression(pattern: digitPattern) {
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-            if matches.count >= 2 {
-                var points: [String] = []
-                for i in 0..<matches.count {
-                    let startPos = matches[i].range.location + matches[i].range.length
-                    let endPos = (i + 1 < matches.count) ? matches[i + 1].range.location : nsText.length
-                    if endPos > startPos {
-                        let segment = nsText.substring(with: NSRange(location: startPos, length: endPos - startPos))
-                            .trimmingCharacters(in: CharacterSet(charactersIn: " ،.-:\t\n"))
-                        if !segment.isEmpty {
-                            points.append(segment)
-                        }
-                    }
-                }
-                if !points.isEmpty {
-                    return points.map { "- [ ] \($0)" }.joined(separator: "\n")
-                }
-            }
-        }
-
-        return nil
+        StructuredNotesExtractor.extractChecklist(from: raw)
     }
 }
 
@@ -200,10 +105,10 @@ extension SavedItem {
             lines.append("- **المشروع:** \(project)")
         }
         if let due {
-            lines.append("- **الموعد:** \(Theme.date(due))")
+            lines.append("- **الموعد:** \(due.musaidiFormatted)")
         }
         if let completedAt {
-            lines.append("- **الحالة:** مكتمل (\(Theme.date(completedAt)))")
+            lines.append("- **الحالة:** مكتمل (\(completedAt.musaidiFormatted))")
         } else if kind == .reminder {
             lines.append("- **الحالة:** قيد الانتظار")
         }
@@ -238,7 +143,7 @@ extension ItemDraft {
             lines.append("- **المشروع:** \(project)")
         }
         if let due, kind == .reminder {
-            lines.append("- **الموعد:** \(Theme.date(due))")
+            lines.append("- **الموعد:** \(due.musaidiFormatted)")
         }
 
         if let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {

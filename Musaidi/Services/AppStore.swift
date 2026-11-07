@@ -304,8 +304,14 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         isFinishingRecording = false
         backgroundTaskExpired = false
         let backgroundTaskID = backgroundTaskManager.beginBackgroundTask(name: "Musaidi.ProcessQueue") { [weak self] in
-            Task { @MainActor in
-                self?.backgroundTaskExpired = true
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.backgroundTaskExpired = true
+                }
+            } else {
+                Task { @MainActor in
+                    self?.backgroundTaskExpired = true
+                }
             }
         }
         defer {
