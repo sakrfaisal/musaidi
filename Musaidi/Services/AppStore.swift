@@ -20,7 +20,7 @@ import MusaidiCore
     @ObservationIgnored private let proposalProvider: ProposalProvider
     @ObservationIgnored private let usesLiveAnalysis: Bool
     @ObservationIgnored private let hasAPIConfiguration: Bool
-    @ObservationIgnored private var recordingID: UUID?
+    @ObservationIgnored var recordingID: UUID?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     private(set) var isAssisting = false
@@ -29,13 +29,16 @@ import MusaidiCore
     private(set) var isProcessing = false
     private(set) var isSaving = false
     private(set) var isStartingRecording = false
+    private(set) var isFinishingRecording = false
     private(set) var isRestoring = false
     var errorMessage: String? { didSet { errorOffersSettings = false } }
     var errorOffersSettings = false
     var successID: UUID?
-    var isBusy: Bool { isProcessing || isSaving || isStartingRecording || isRestoring || isAssisting }
+    var isBusy: Bool { isProcessing || isSaving || isStartingRecording || isRestoring || isAssisting || isFinishingRecording }
     // Capturing is independent of the network worker. Database mutations remain on MainActor.
-    var canAcceptCapture: Bool { !isStartingRecording && !isRestoring && !isAssisting }
+    var canAcceptCapture: Bool { !isStartingRecording && !isRestoring && !isAssisting && !isFinishingRecording }
+    /// User-facing thinking state: active analysis, local persistence, or recording finalization.
+    var isThinking: Bool { isProcessing || isSaving || isFinishingRecording }
 
     var persona: AssistantPersona {
         get {
@@ -227,6 +230,7 @@ import MusaidiCore
             let size = try AudioFiles.url(for: filename).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             if success && size >= 16_044 {
                 capture.state = .queued; capture.message = nil
+                isFinishingRecording = true
             } else {
                 capture.state = .review; capture.message = "لم يكتمل التسجيل. سجّل الجملة مرة أخرى."
             }
@@ -236,8 +240,14 @@ import MusaidiCore
     }
 
     func processQueue() async {
-        guard isForeground, started, connectivity.isOnline, !isBusy, !recorder.isRecording else { return }
+        guard isForeground, started, connectivity.isOnline,
+              !isProcessing, !isSaving, !isStartingRecording, !isRestoring, !isAssisting,
+              !recorder.isRecording else {
+            isFinishingRecording = false
+            return
+        }
         isProcessing = true
+        isFinishingRecording = false
         defer { isProcessing = false; armRetry() }
         do {
             // Re-fetch after each await so recordings arriving during an earlier request are drained too.

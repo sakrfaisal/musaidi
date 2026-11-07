@@ -10,8 +10,26 @@ import AudioToolbox
 
 @MainActor
 public enum Haptics {
-    /// Runtime switch for testing or user preference toggling.
-    public static var isEnabled: Bool = true
+    public static let defaultsKey = "hapticFeedbackEnabled"
+
+    /// Runtime switch backed by UserDefaults, with in-memory override support for testing.
+    public static var isEnabled: Bool {
+        get {
+            if let override = _overrideEnabled { return override }
+            return UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
+        }
+        set {
+            _overrideEnabled = newValue
+            UserDefaults.standard.set(newValue, forKey: defaultsKey)
+        }
+    }
+    private static var _overrideEnabled: Bool?
+
+    #if DEBUG
+    public static func resetOverride() {
+        _overrideEnabled = nil
+    }
+    #endif
 
     #if DEBUG
     public enum FeedbackType: Equatable, Sendable {
@@ -156,22 +174,24 @@ public enum Earcons {
     public static var isEnabled: Bool {
         get {
             if let override = _overrideEnabled { return override }
-            let defaults = UserDefaults.standard
-            if defaults.object(forKey: defaultsKey) == nil {
-                return true // Default enabled
-            }
-            return defaults.bool(forKey: defaultsKey)
+            return UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
         }
         set {
             _overrideEnabled = newValue
+            UserDefaults.standard.set(newValue, forKey: defaultsKey)
         }
     }
     private static var _overrideEnabled: Bool?
 
+    #if DEBUG
+    public static func resetOverride() {
+        _overrideEnabled = nil
+    }
+    #endif
+
     public enum SoundType: Equatable, Sendable {
         case recordStart
         case recordStop
-        case recordCancel
         case success
         case warning
     }
@@ -182,7 +202,6 @@ public enum Earcons {
 
     public static let recordStartSoundID: SystemSoundID = 1113 // begin_record.caf
     public static let recordStopSoundID: SystemSoundID = 1114  // end_record.caf
-    public static let recordCancelSoundID: SystemSoundID = 1115 // jbl_cancel.caf
     public static let successSoundID: SystemSoundID = 1025     // payment_success.caf
     public static let warningSoundID: SystemSoundID = 1053     // buzz.caf
 
@@ -194,10 +213,6 @@ public enum Earcons {
         play(recordStopSoundID, type: .recordStop)
     }
 
-    public static func playRecordCancel() {
-        play(recordCancelSoundID, type: .recordCancel)
-    }
-
     public static func playSuccess() {
         play(successSoundID, type: .success)
     }
@@ -207,10 +222,10 @@ public enum Earcons {
     }
 
     private static func play(_ soundID: SystemSoundID, type: SoundType) {
+        guard isEnabled else { return }
         #if DEBUG
         lastPlayedSound = type
         #endif
-        guard isEnabled else { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         AudioServicesPlaySystemSound(soundID)
         #endif

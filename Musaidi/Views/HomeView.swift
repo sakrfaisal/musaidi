@@ -57,7 +57,7 @@ struct HomeView: View {
                     } label: {
                         HeroRecordButtonContent(
                             recorder: store.recorder,
-                            isProcessing: store.isProcessing || store.isSaving,
+                            isProcessing: store.isThinking,
                             microphoneSize: microphoneSize
                         )
                             .foregroundStyle(store.recorder.isRecording ? .white : Theme.onAction)
@@ -78,16 +78,16 @@ struct HomeView: View {
                         }
                     }
                     .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78), value: store.recorder.isRecording)
-                    .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78), value: store.isProcessing || store.isSaving)
-                    .disabled((!store.canAcceptCapture && !store.recorder.isRecording) || store.isProcessing || store.isSaving)
+                    .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78), value: store.isThinking)
+                    .disabled((!store.canAcceptCapture && !store.recorder.isRecording) || store.isThinking)
                     .accessibilityLabel(
                         store.recorder.isRecording ? "إيقاف التسجيل وإرساله" :
-                        (store.isProcessing || store.isSaving) ? "جارٍ فهم التسجيل وترتيبه…" :
+                        store.isThinking ? "جارٍ فهم التسجيل وترتيبه…" :
                         "سجّل بصوتك"
                     )
                     .accessibilityHint(
                         store.recorder.isRecording ? "إيقاف التسجيل وإرساله للمعالجة" :
-                        (store.isProcessing || store.isSaving) ? "جارٍ فهم التسجيل وترتيبه، يرجى الانتظار" :
+                        store.isThinking ? "جارٍ فهم التسجيل وترتيبه، يرجى الانتظار" :
                         "يحفظ التسجيل على جهازك أولًا. دقيقتان كحد أقصى."
                     )
 

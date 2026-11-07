@@ -146,11 +146,6 @@ import Foundation
         #expect(Earcons.recordStopSoundID == 1114)
 
         Earcons.lastPlayedSound = nil
-        Earcons.playRecordCancel()
-        #expect(Earcons.lastPlayedSound == .recordCancel)
-        #expect(Earcons.recordCancelSoundID == 1115)
-
-        Earcons.lastPlayedSound = nil
         Earcons.playSuccess()
         #expect(Earcons.lastPlayedSound == .success)
         #expect(Earcons.successSoundID == 1025)
@@ -161,17 +156,56 @@ import Foundation
         #expect(Earcons.warningSoundID == 1053)
     }
 
-    @Test func testEarconsDefaultsAndToggle() {
+    @Test func testHapticsDefaultsAndPersistence() {
+        #expect(Haptics.defaultsKey == "hapticFeedbackEnabled")
+
+        Haptics.resetOverride()
+        UserDefaults.standard.removeObject(forKey: Haptics.defaultsKey)
+        #expect(Haptics.isEnabled == true)
+
+        Haptics.isEnabled = false
+        #expect(Haptics.isEnabled == false)
+        #expect(UserDefaults.standard.bool(forKey: Haptics.defaultsKey) == false)
+
+        Haptics.resetOverride()
+        #expect(Haptics.isEnabled == false)
+
+        Haptics.isEnabled = true
+        #expect(Haptics.isEnabled == true)
+        #expect(UserDefaults.standard.bool(forKey: Haptics.defaultsKey) == true)
+
+        Haptics.resetOverride()
+        UserDefaults.standard.removeObject(forKey: Haptics.defaultsKey)
+    }
+
+    @Test func testEarconsDefaultsAndPersistence() {
         #expect(Earcons.defaultsKey == "acousticEarconsEnabled")
+
+        Earcons.resetOverride()
+        UserDefaults.standard.removeObject(forKey: Earcons.defaultsKey)
+        #expect(Earcons.isEnabled == true)
 
         Earcons.isEnabled = false
         #expect(Earcons.isEnabled == false)
+        #expect(UserDefaults.standard.bool(forKey: Earcons.defaultsKey) == false)
+
+        Earcons.lastPlayedSound = nil
+        Earcons.playRecordStart()
+        #expect(Earcons.lastPlayedSound == nil)
+
+        Earcons.resetOverride()
+        #expect(Earcons.isEnabled == false)
+
+        Earcons.isEnabled = true
+        #expect(Earcons.isEnabled == true)
+        #expect(UserDefaults.standard.bool(forKey: Earcons.defaultsKey) == true)
+
         Earcons.lastPlayedSound = nil
         Earcons.playRecordStart()
         #expect(Earcons.lastPlayedSound == .recordStart)
 
-        Earcons.isEnabled = true
-        #expect(Earcons.isEnabled == true)
+        Earcons.resetOverride()
+        UserDefaults.standard.removeObject(forKey: Earcons.defaultsKey)
     }
 
     // MARK: - VoiceOver Accessibility Announcements

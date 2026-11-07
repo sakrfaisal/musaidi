@@ -191,6 +191,64 @@ import MusaidiCore
         let sorted = try store.context.fetch(FetchDescriptor<SavedItem>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)]))
         #expect(sorted.map(\.id) == [newer.id, older.id])
     }
+
+    @Test func testRecordingFinishMaintainsContinuousThinkingState() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+
+        var proposalStarted = false
+        let store = AppStore(container: container,
+                             notifications: Notifications(),
+                             connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+                             proposalProvider: { input, _, progress in
+            proposalStarted = true
+            return Proposal(transcript: "تسجيل صوتي", type: .note, title: "ملاحظة صوتية",
+                            project: nil, due: nil, confidence: 1, question: nil)
+        })
+        await store.activate()
+
+        #expect(!store.isThinking)
+        #expect(!store.isFinishingRecording)
+        #expect(store.canAcceptCapture)
+
+        // Simulate active recording capture
+        let id = UUID()
+        let filename = "\(id.uuidString).wav"
+        let url = try AudioFiles.url(for: filename)
+        // Create dummy audio file >= 16_044 bytes
+        try Data(repeating: 0x55, count: 20_000).write(to: url)
+        defer { try? AudioFiles.remove(filename) }
+
+        let capture = Capture(id: id, audioFilename: filename, state: .recording)
+        store.context.insert(capture)
+        try store.context.save()
+
+        // Set recordingID to simulate recorder in-flight
+        store.recordingID = id
+
+        // Synchronously trigger finish
+        store.recorder.onFinish?(true)
+
+        // IMMEDIATELY assert synchronous transition (The Anti-Flicker Guarantee):
+        #expect(store.isFinishingRecording)
+        #expect(store.isThinking)
+        #expect(!store.canAcceptCapture)
+        #expect(store.isBusy)
+
+        // Allow cooperative thread pool to process queue
+        try await waitUntil { proposalStarted }
+        #expect(store.isThinking)
+        #expect(!store.isFinishingRecording)
+        #expect(store.isProcessing)
+
+        // Allow queue to drain
+        try await waitUntil { !store.isThinking }
+        #expect(!store.isProcessing)
+        #expect(!store.isFinishingRecording)
+        #expect(store.canAcceptCapture)
+        #expect(try store.items().count == 1)
+    }
 }
 
 

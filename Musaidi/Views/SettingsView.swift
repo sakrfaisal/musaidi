@@ -6,7 +6,7 @@ struct SettingsView: View {
     @AppStorage("appAppearance") private var appearance = AppAppearance.system.rawValue
     @AppStorage(AssistantPersona.storageKey) private var personaRaw = AssistantPersona.default.rawValue
     @AppStorage(Earcons.defaultsKey) private var earconsEnabled = true
-    @AppStorage("hapticFeedbackEnabled") private var hapticsEnabled = true
+    @AppStorage(Haptics.defaultsKey) private var hapticsEnabled = true
     @Environment(AppStore.self) private var store
     @State private var showingProjects = false
 
@@ -116,6 +116,9 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.ink)
                 }
                 .tint(Theme.action)
+                .onChange(of: earconsEnabled) { _, newValue in
+                    Earcons.isEnabled = newValue
+                }
 
                 Toggle(isOn: $hapticsEnabled) {
                     Label("الاهتزازات التفاعلية", systemImage: "iphone.radiowaves.left.and.right")

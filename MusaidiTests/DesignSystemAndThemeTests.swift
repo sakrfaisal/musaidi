@@ -1,6 +1,8 @@
 import Testing
 import SwiftUI
 import UIKit
+import SwiftData
+import MusaidiCore
 @testable import Musaidi
 
 @Suite @MainActor struct DesignSystemAndThemeTests {
@@ -118,7 +120,94 @@ import UIKit
 
     // MARK: - Navigation Indicator & Accessibility Tests (R-01)
 
-    @Test func testItemSummaryInstantiationAndRTLChevronSymbol() {
+    @Test func testItemSummaryInstantiationAndRTLChevronSymbol() throws {
+        // 1. Set up an isolated in-memory ModelContainer for SwiftData models
+        let schema = Schema([SavedItem.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = ModelContext(container)
+
+        // 2. Instantiate a realistic SavedItem with title, project, due date, and checklist notes
+        let dueDate = Date().addingTimeInterval(3600)
+        let draft = ItemDraft(
+            transcript: "تسجيل صوتي تجريبي لاختبار واجهة بطاقة العنصر",
+            kind: .reminder,
+            title: "مراجعة تصميم التطبيق",
+            project: "مساعدي",
+            due: dueDate,
+            notes: "- [ ] فحص اتجاه الأسهم ومطابقة واجهة RTL"
+        )
+        let item = SavedItem(id: UUID(), draft: draft)
+        context.insert(item)
+        try context.save()
+
+        // 3. Genuinely instantiate the ItemSummary view
+        let summary = ItemSummary(item: item)
+        #expect(summary.item.id == item.id)
+        #expect(summary.item.title == "مراجعة تصميم التطبيق")
+        #expect(summary.item.kind == .reminder)
+        #expect(summary.item.project == "مساعدي")
+        #expect(summary.item.due == dueDate)
+
+        // 4. Evaluate view hierarchy body and inspect structural tree
+        let body = summary.body
+        var dumped = ""
+        dump(body, to: &dumped)
+
+        // Verify the RTL chevron disclosure indicator is present (R-01: chevron.forward flips automatically in RTL)
+        #expect(dumped.contains("chevron.forward"))
+
+        // Verify the item's kind icon is present
+        #expect(dumped.contains(item.kind.symbol))
+
+        // Verify accessibility hidden modifier is applied to decorative glyphs
+        #expect(dumped.contains("AccessibilityAttachmentModifier"))
+
+        // 5. Verify system asset availability for the directional chevron symbol
         #expect(UIImage(systemName: "chevron.forward") != nil)
+
+        // 6. Verify UIKit hosting and layout cycle execution without crash
+        let host = UIHostingController(rootView: summary)
+        _ = host.view
+        host.view.layoutIfNeeded()
+        #expect(host.view.bounds.width >= 0)
+    }
+
+    @Test func testItemSummaryCompletedStateAndLayoutVariants() throws {
+        let schema = Schema([SavedItem.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = ModelContext(container)
+
+        let completedDate = Date()
+        let draft = ItemDraft(
+            transcript: "فكرة مشروع توثيقي",
+            kind: .idea,
+            title: "توثيق واجهة المستخدم",
+            project: nil,
+            due: nil,
+            notes: nil
+        )
+        let item = SavedItem(id: UUID(), draft: draft)
+        item.completedAt = completedDate
+        context.insert(item)
+        try context.save()
+
+        let summary = ItemSummary(item: item)
+        #expect(summary.item.completedAt == completedDate)
+        #expect(summary.item.kind == .idea)
+
+        let body = summary.body
+        var dumped = ""
+        dump(body, to: &dumped)
+
+        // Even in completed state, the disclosure chevron indicator remains present
+        #expect(dumped.contains("chevron.forward"))
+        #expect(dumped.contains(item.kind.symbol))
+
+        let host = UIHostingController(rootView: summary)
+        _ = host.view
+        host.view.layoutIfNeeded()
+        #expect(host.view.bounds.width >= 0)
     }
 }

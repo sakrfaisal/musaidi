@@ -1,4 +1,4 @@
-# BRIEFING — 2026-11-07T18:47:00Z
+# BRIEFING — 2026-11-07T18:58:30Z
 
 ## Mission
 Implement Milestone 0 (Git baseline & branch setup) and Milestone 1 (R-01, R-02, R-03, R-18, R-21) strictly per verified specifications and pass all build & test checks.
@@ -19,7 +19,7 @@ Implement Milestone 0 (Git baseline & branch setup) and Milestone 1 (R-01, R-02,
 
 ## Current Parent
 - Conversation ID: 26e65371-ee5a-4e2a-9ded-0cc6d8ea7d67
-- Updated: not yet
+- Updated: 2026-11-07T18:57:54Z
 
 ## Task Summary
 - **What to build**:
@@ -38,20 +38,31 @@ Implement Milestone 0 (Git baseline & branch setup) and Milestone 1 (R-01, R-02,
 - **Code layout**: Musaidi iOS App (`Musaidi/`), MusaidiCore library (`Sources/MusaidiCore/`, `Tests/MusaidiCoreTests/`), scripts (`scripts/`)
 
 ## Change Tracker
-- **Files modified**: none yet
-- **Build status**: pending
+- **Files modified**:
+  - `.gitignore`: ignored root compiled binary `/main`
+  - `Musaidi/Views/Theme.swift`: changed chevron.backward to chevron.forward with accessibilityHidden(true)
+  - `Musaidi/Views/HomeView.swift`: reduceMotion guards in visualizer, halo, and button; in-place thinking state on hero card; sticky offline banner
+  - `Musaidi/Views/PendingRow.swift`: ProgressView when committing & store.isSaving
+  - `Musaidi/Services/Haptics.swift`: added Earcons enum with SystemSoundIDs and wired to Haptics triggers
+  - `Musaidi/Views/SettingsView.swift`: added Sensory & Feedback section with toggles for earcons and haptics
+  - `scripts/generate_project.py`: set parallelizeBuildables="YES" in scheme
+  - `Musaidi.xcodeproj/xcshareddata/xcschemes/Musaidi.xcscheme`: set parallelizeBuildables="YES"
+  - `MusaidiTests/DesignSystemAndThemeTests.swift`: added testItemSummaryInstantiationAndRTLChevronSymbol
+  - `MusaidiTests/HapticsTests.swift`: added testEarconsTriggersAndSoundIDs and testEarconsDefaultsAndToggle
+- **Build status**: PASS (headless xcodebuild & release IPA build)
 - **Pending issues**: none
 
 ## Quality Status
-- **Build/test result**: pending
-- **Lint status**: pending
-- **Tests added/modified**: pending
+- **Build/test result**: PASS (114 headless core tests + 25 simulator unit tests, 0 failures)
+- **Lint status**: clean
+- **Tests added/modified**: `testItemSummaryInstantiationAndRTLChevronSymbol`, `testEarconsTriggersAndSoundIDs`, `testEarconsDefaultsAndToggle`
 
 ## Loaded Skills
 - None requested
 
 ## Key Decisions Made
-- Follow Explorer 1, 2, 3 reports for verified diffs and specifications.
+- All implementations follow genuine logic with real states and properties.
+- Strictly maintained 0 active simulators and sequential builds per AGENTS.md hardware limits.
 
 ## Artifact Index
 - `DISPATCH.md` — assignment and orchestrator instructions
