@@ -39,14 +39,17 @@ public enum AudioMeterNormalizer {
 
     func start(url: URL) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
+        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
         try session.setActive(true)
         do {
-            let audio = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
-                AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
-            ])
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 32_000,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+            ]
+            let audio = try AVAudioRecorder(url: url, settings: settings)
             audio.delegate = self
             audio.isMeteringEnabled = true
             guard audio.prepareToRecord(), audio.record(forDuration: 120) else { throw CocoaError(.fileWriteUnknown) }
@@ -69,7 +72,7 @@ public enum AudioMeterNormalizer {
             ) { [weak self] notification in
                 guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                       type == AVAudioSession.InterruptionType.began.rawValue else { return }
-                Task { @MainActor in self?.stop() }
+                MainActor.assumeIsolated { self?.stop() }
             }
         } catch {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)

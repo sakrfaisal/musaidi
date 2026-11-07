@@ -70,25 +70,35 @@ enum AudioFiles {
     static func url(for filename: String) throws -> URL {
         // Only filenames generated from UUIDs are accepted, never arbitrary model-provided paths.
         guard filename == URL(fileURLWithPath: filename).lastPathComponent,
-              UUID(uuidString: String(filename.dropLast(4))) != nil, filename.hasSuffix(".wav") else {
+              (filename.hasSuffix(".m4a") || filename.hasSuffix(".wav")),
+              UUID(uuidString: String(filename.dropLast(4))) != nil else {
             throw CocoaError(.fileReadInvalidFileName)
         }
         return try directory().appendingPathComponent(filename)
     }
 
-    /// Generates the canonical audio recording filename for a given UUID.
+    /// Generates the canonical audio recording filename for a given UUID (.m4a).
     static func filename(for id: UUID) -> String {
-        "\(id.uuidString).wav"
+        "\(id.uuidString).m4a"
     }
 
     /// Resolves file URL directly for an item's UUID.
+    /// Checks for modern .m4a first, falling back to legacy .wav if it exists on disk.
     static func url(id: UUID) throws -> URL {
-        try url(for: filename(for: id))
+        let m4aURL = try url(for: "\(id.uuidString).m4a")
+        if FileManager.default.fileExists(atPath: m4aURL.path) {
+            return m4aURL
+        }
+        let wavURL = try url(for: "\(id.uuidString).wav")
+        if FileManager.default.fileExists(atPath: wavURL.path) {
+            return wavURL
+        }
+        return m4aURL
     }
 
     /// Overload matching `url(for id: UUID)`
     static func url(for id: UUID) throws -> URL {
-        try url(for: filename(for: id))
+        try url(id: id)
     }
 
     /// Checks whether an audio recording file exists on disk for the given item ID.
@@ -111,12 +121,23 @@ enum AudioFiles {
     private var sessionActive = false
     private(set) var currentID: UUID?
     private(set) var playbackRate: PlaybackRate = .normal
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
 
     /// Backwards compatibility for PendingRow and existing code
     var captureID: UUID? { currentID }
 
     /// Indicates whether any audio is currently playing
     var isPlaying: Bool { player?.isPlaying == true }
+
+    deinit {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
+        }
+    }
 
     /// Checks if a specific item or capture ID is currently playing
     func isPlaying(id: UUID) -> Bool {
@@ -157,6 +178,7 @@ enum AudioFiles {
             player = audio
             guard audio.play() else { throw CocoaError(.fileReadCorruptFile) }
             currentID = id
+            setupObservers()
         } catch {
             stop()
             throw error
@@ -174,12 +196,68 @@ enum AudioFiles {
 
     /// Stops playback and deactivates the audio session cleanly
     func stop() {
+        removeObservers()
         guard player != nil || sessionActive else { return }
         player?.stop()
         player = nil
         currentID = nil
         sessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    // MARK: - Observer Management
+
+    private func setupObservers() {
+        removeObservers()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                self?.handleInterruption(notification)
+            }
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                self?.handleRouteChange(notification)
+            }
+        }
+    }
+
+    private func removeObservers() {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
+            self.routeChangeObserver = nil
+        }
+    }
+
+    // MARK: - Interruption & Route Change Handlers
+
+    func handleInterruption(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+        if type == .began {
+            stop()
+        }
+    }
+
+    func handleRouteChange(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
+        if reason == .oldDeviceUnavailable {
+            stop()
+        }
     }
 
     // MARK: - AVAudioPlayerDelegate

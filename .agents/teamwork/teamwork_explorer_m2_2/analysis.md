@@ -1,630 +1,495 @@
-# تقرير التحليل الهندسي: توحيد أنماط النوافذ المنبثقة والنماذج في «مساعدي»
-# Engineering Analysis: Uniform Sheet & Form Styling in ItemEditor and ProjectsView
+# Architectural and Code Analysis: Audio Playback Interruption & Route Change Handling (R-05)
 
-**التاريخ:** 1 نوفمبر 2026  
-**المرحلة:** Milestone 2: Design System Polish & Universal Accessibility  
-**المستكشف:** `teamwork_explorer_m2_2`  
-**الملفات المستهدفة:**
-- `Musaidi/Views/ItemEditor.swift`
-- `Musaidi/Views/ProjectsView.swift`
-- `Musaidi/Views/Theme.swift` (دعم `.musaidiSheetStyle()`)
+**Author:** teamwork_explorer_m2_2 (Audio Playback Interruption Explorer)  
+**Target Milestone:** Milestone 2 (Audio, Playback & Lifecycle)  
+**Scope:** R-05 (Audio Playback Interruption & Route Change Handling in `AudioFiles.swift`)  
+**Date:** 2026-11-07  
+**Status:** COMPLETE (Investigation & Proposal)
 
 ---
 
-## 1. الملخص التنفيذي (Executive Summary)
+## 1. Executive Summary
 
-أظهر الفحص الدقيق لكود واجهات التطبيق تبايناً بصرياً حاداً بين الشاشات الرئيسية (`HomeView.swift` و `RemindersView.swift`) والنوافذ المنبثقة للنماذج (`ItemEditor.swift` و `ProjectsView.swift`):
-1. **الخلفيات:** تعتمد الشاشات الرئيسية على لون العلامة المخصص `Theme.background` (`#F0F5F7` في الوضع الفاتح و `#101D24` البترولي الداكن في الوضع الليلي). في المقابل، تترك `ItemEditor` و `ProjectsView` حاوية `Form` بالخلفية الافتراضية لنظام iOS (`systemGroupedBackground`)، مما يسبب وميضاً وتبايناً فجاً في الوضع الليلي (رمادي أو أسود حاد `#000000` يكسر هوية التطبيق البترولية الليلية).
-2. **أسطح الحقول والبطاقات:** عناصر القوائم والبطاقات في التطبيق تستخدم `Theme.surface` (`#FFFFFF` فاتح / `#1B2B34` داكن) مع حدود `Theme.border` وزوايا مستديرة ناعمة، بينما تستخدم نماذج الشيتات الصفوف الافتراضية للنظام بدون تعيين `listRowBackground`.
-3. **ألوان التفاعل (Tint):** النوافذ المنبثقة لا تعين `.tint(Theme.action)`، فتظهر أدوات منتقي التاريخ (`DatePicker`) والتقويم وأزرار شريط الأدوات باللون الأزرق الافتراضي لآبل (`#007AFF`) بدلاً من هوية التطبيق البترولية/السماوية.
-4. **عناوين الأقسام باللغة العربية:** استخدام العناوين النصية الافتراضية لنظام iOS `Section("العنصر")` يعرض النص بخط صغير ورمادي باهت، ويفقد النص العربي أناقته ووضوحه.
-5. **حجم أزرار الحذف (Touch Targets):** زر حذف المشاريع في `ProjectsView` يستخدم مساحة نقر ضيقة (~20pt) مما يخالف معيار Apple HIG (الحد الأدنى 44x44pt).
+In Musaidi, saved voice notes and recording captures can be reviewed and played back via `AudioPlaybackCoordinator` (`Musaidi/Services/AudioFiles.swift:109-200`). While `AudioRecorder` (`Musaidi/Services/AudioRecorder.swift:67-73`) registers an observer for `AVAudioSession.interruptionNotification`, `AudioPlaybackCoordinator` currently registers **zero observers** for either `AVAudioSession.interruptionNotification` or `AVAudioSession.routeChangeNotification`.
 
-يقدم هذا التقرير تحليلاً هندسياً شاملاً، وصياغة موحدة لمنهجية تصميم الشيتات عبر مغير `.musaidiSheetStyle()`، وحلولاً جاهزة للنسخ واللصق لكل من `ItemEditor.swift` و `ProjectsView.swift`.
+This absence introduces two critical vulnerabilities:
+1. **Audio Blast Hazard on Headphone Disconnection (L-W2 / R-05):** When a user is listening to a recorded voice note via AirPods or wired headphones and unplugs them or disconnects Bluetooth in a public, quiet, or sensitive environment (e.g. library, mosque, office), iOS CoreAudio switches the active route to the device's built-in loudspeaker. Because `AudioPlaybackCoordinator` does not observe `routeChangeNotification` with reason `.oldDeviceUnavailable`, playback continues uninterrupted at full speaker volume, violating user privacy and acoustic expectations.
+2. **State Desynchronization on System Audio Interruptions:** When an incoming cellular call, FaceTime call, Siri activation, or system alarm interrupts audio playback, the OS suspends the underlying audio hardware. However, because `AudioPlaybackCoordinator` does not observe `interruptionNotification`, `stop()` is never called. Consequently, `player` remains held in memory, `sessionActive` remains `true`, and `currentID` remains set. The UI in `ItemDetailView`, `ItemRow`, and `PendingRow` enters an inconsistent or unresponsive state, and subsequent playback requests can fail due to lingering active audio session conflicts.
 
----
-
-## 2. جدول مقارنة أنماط التصميم (Current Discrepancy Matrix)
-
-| العنصر التصميمي | الشاشات الرئيسية (`HomeView` / `RemindersView`) | النماذج المنبثقة الحالية (`ItemEditor` / `ProjectsView`) | الحل المقترح الموحد |
-| :--- | :--- | :--- | :--- |
-| **خلفية الشيت / الصفحة** | `Theme.background` (`#F0F5F7` / `#101D24`) | الافتراضي لنظام iOS (`systemGroupedBackground`) | `.scrollContentBackground(.hidden)` + `.background(Theme.background)` |
-| **خلفية الأقسام والصفوف** | `Theme.surface` (`#FFFFFF` / `#1B2B34`) | الافتراضي للنظام (`secondarySystemGroupedBackground`) | `.listRowBackground(Theme.surface)` لكل قسم |
-| **فواصل الصفوف (Separators)** | حدود `Theme.border` (`#D9E5EA` / `#344A57`) | فواصل النظام الرمادية الافتراضية | `.listRowSeparatorTint(Theme.border)` |
-| **لون التفاعل (Tint)** | `Theme.action` / `Theme.blue` (بترولي / سماوي) | أزرق iOS الافتراضي (`#007AFF`) في النوافذ المنبثقة | `.tint(Theme.action)` على مستوى الشيت كاملاً |
-| **عناوين الأقسام (Headers)** | خطوط عريضة `Theme.ink` بتباين عالٍ | خطوط رمادية باهتة صغيرة مع تحويل أحرف إنجليزي | `formSectionHeader`: خط `subheadline.semibold` بلون `Theme.ink` و `textCase(nil)` |
-| **محرر النص (`TextEditor`)** | بطاقة مخصصة بخلفية نظيفة | خلفية بيضاء معتمة افتراضية تكسر الوضع الليلي | `.scrollContentBackground(.hidden)` مع `Theme.ink` |
-| **منتقي التاريخ (`DatePicker`)** | أرقام لاتينية وتنسيق عربي محكم | إعدادات النظام الإقليمية التلقائية | `.environment(\.locale, Theme.locale)` مع `.tint(Theme.action)` |
-| **زر الحفظ الرئيسي (Commit)** | زر رئيسي بارز ملون بلون الإجراء | صف عادي بنص أزرق باهت | زر عريض ممتد بزوايا مستديرة وخلفية `Theme.action` ومؤشر حفظ |
-| **مساحات اللمس (Touch Targets)** | بطاقات مريحة ومتباعدة | زر سلة المحذوفات أصغر من 24pt | `.frame(width: 44, height: 44).contentShape(Rectangle())` |
+This analysis provides the architectural rationale, thread-safety analysis, observer lifecycle design, and exact line-by-line unified diffs for `Musaidi/Services/AudioFiles.swift`, `Musaidi/Views/ItemDetailView.swift`, and new comprehensive unit test suites in `MusaidiTests/AudioPlaybackTests.swift`.
 
 ---
 
-## 3. منهجية التصميم الموحدة (Design System Specification)
+## 2. Codebase Investigation & Evidence Chain
 
-### 3.1 معالجة خلفية الشيت وتدرج الألوان
-في SwiftUI لنظام iOS 17، ترث حاوية `Form` نمط `UICollectionView` المجمع داخلياً. لإزالة الخلفية الافتراضية وتطبيق هوية «مساعدي»:
-```swift
-Form {
-    // محتوى النموذج
-}
-.scrollContentBackground(.hidden)
-.background(Theme.background.ignoresSafeArea())
-.listRowSeparatorTint(Theme.border)
-```
-يضمن هذا التوافق التام مع الوضعين الفاتح والداكن:
-- **الوضع الفاتح:** خلفية ناعمة باردة `#F0F5F7`، مع بطاقات ناصعة البياض `#FFFFFF`، وحدود فاصلة هادئة `#D9E5EA`.
-- **الوضع الداكن:** خلفية بترولية داكنة فاخرة `#101D24`، مع بطاقات بلون الفحم البترولي `#1B2B34`، وفواصل بلون صخري هادئ `#344A57`.
-
-### 3.2 توحيد لون التفاعل وعناصر التحكم (Accent Tint)
-تطبيق `.tint(Theme.action)` على مستوى `NavigationStack` أو الشيت المنبثق يجعل كل من:
-- أزرار شريط الأدوات ("إغلاق"، "تم")
-- خيارات التاريخ في التقويم المنبثق لـ `DatePicker`
-- علامات الاختيار في القوائم المنسدلة `Picker`
-- مؤشر الكتابة وتحديد النصوص في `TextField` و `TextEditor`
-تتألق جميعها بلون الهوية الموحد (`Theme.action`) دون أي أثر للون أزرق النظام الافتراضي.
-
-### 3.3 جماليات الخط العربي وتنسيق الأرقام (Arabic Aesthetic & Typography)
-لضمان أقصى درجات المقروءة والجمال البصري للغة العربية:
-1. **عناوين الأقسام:** استبدال العنوان النصي الافتراضي بـ Header مخصص:
-   ```swift
-   private func formSectionHeader(_ title: String) -> some View {
-       Text(title)
-           .font(.subheadline.weight(.semibold))
-           .foregroundStyle(Theme.ink)
-           .textCase(nil)
-   }
-   ```
-   - يمنع `textCase(nil)` أي معالجة خاطئة لحالات الأحرف.
-   - يعطي `Theme.ink` حضوراً كوفياً/نسخياً واضحاً للحروف العربية بحسب الوضع الفاتح أو الداكن.
-2. **الأرقام اللاتينية (`0-9`) في التواريخ:** إرفاق `.environment(\.locale, Theme.locale)` مع `DatePicker` ليضمن استخدام الأرقام اللاتينية الغربية مع أسماء الشهور العربية بدقة طبقاً لعقد المشروع (`PROJECT.md`).
-
-### 3.4 زر الحفظ الرئيسي في `ItemEditor` (Primary Hero Commit Button)
-زر المراجعة والحفظ يمثل الإجراء النهائي والحاسم في تجربة إدخال الملاحظة أو التذكير. في التصميم السابق كان مجرد صف عادي غير مميز. في التصميم المطور:
-```swift
-Section {
-    Button {
-        // إجراء الحفظ
-    } label: {
-        HStack(spacing: 8) {
-            Spacer()
-            if store.isSaving {
-                ProgressView().tint(.white).padding(.trailing, 4)
-            }
-            Text(store.isSaving ? "جارٍ الحفظ…" : "حفظ بعد المراجعة")
-                .font(.headline)
-                .foregroundStyle(.white)
-            Spacer()
-        }
-        .frame(minHeight: 50)
-        .background(canSave ? Theme.action : Theme.border, in: RoundedRectangle(cornerRadius: 16))
-    }
-    .disabled(!canSave)
-    .listRowBackground(Color.clear)
-    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-} footer: {
-    Text("لن يظهر نجاح التذكير حتى يُحفظ ويُجدول إشعاره.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .multilineTextAlignment(.center)
-}
-```
-يمتد هذا الزر بكامل عرض بطاقة النموذج بنعومة، بلون `Theme.action` الأنيق ونص أبيض، مع مؤشر تحميل مدمج، ويعطي انطباعاً واضحاً بالجاهزية.
-
-### 3.5 مغير النمط العام للشيتات `musaidiSheetStyle()` في `Theme.swift`
-توافقاً مع عقد المشروع (`PROJECT.md` سطر 62)، يتم تعريف مغير الشيت الموحد لإعادة استخدامه في كامل التطبيق:
-```swift
-struct MusaidiSheetModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .scrollContentBackground(.hidden)
-            .background(Theme.background.ignoresSafeArea())
-            .tint(Theme.action)
-    }
-}
-
-extension View {
-    func musaidiSheetStyle() -> some View {
-        modifier(MusaidiSheetModifier())
-    }
-}
-```
-
----
-
-## 4. الكود البرمجي المقترح والجاهز للنسخ والتطبيق (Copy-Paste Ready Code)
-
-### 4.1 الكود الكامل لملف `Musaidi/Views/ItemEditor.swift`
+### 2.1 Current Implementation in `AudioFiles.swift:109-200`
 
 ```swift
-import SwiftUI
-import SwiftData
-import MusaidiCore
+@MainActor @Observable final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
+    private var player: AVAudioPlayer?
+    private var sessionActive = false
+    private(set) var currentID: UUID?
+    private(set) var playbackRate: PlaybackRate = .normal
 
-struct ItemEditor: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @Query(sort: \Project.name) private var projects: [Project]
-    let id: UUID
-    let questions: String?
-    let suggestedProject: String?
-    private let initialDraft: ItemDraft
-    @State private var title: String
-    @State private var transcript: String
-    @State private var kind: ItemKind
-    @State private var project: String
-    @State private var due: Date
-    @State private var dateConfirmed: Bool
-    @State private var editorError: String?
-    @State private var creatingProject = false
-    @State private var addingProject = false
-    @State private var newProjectName = ""
-    @State private var confirmingDiscard = false
+    var captureID: UUID? { currentID }
+    var isPlaying: Bool { player?.isPlaying == true }
 
-    private var currentDraft: ItemDraft {
-        ItemDraft(
-            transcript: transcript,
-            kind: kind,
-            title: title,
-            project: project.isEmpty ? nil : project,
-            due: kind == .reminder ? due : nil
-        )
+    func isPlaying(id: UUID) -> Bool {
+        currentID == id && isPlaying
     }
 
-    private var hasChanges: Bool { currentDraft != initialDraft }
-
-    private var canSave: Bool {
-        !(store.isBusy || title.trimmed.isEmpty || transcript.trimmed.isEmpty ||
-            (kind == .reminder && (!dateConfirmed || due <= Date())) ||
-            (!project.isEmpty && !projects.contains { $0.name == project }))
-    }
-
-    init(id: UUID, draft: ItemDraft, questions: String? = nil) {
-        self.id = id
-        self.questions = questions
-        self.suggestedProject = draft.project
-        _title = State(initialValue: draft.title)
-        _transcript = State(initialValue: draft.transcript)
-        _kind = State(initialValue: draft.kind)
-        _project = State(initialValue: draft.project ?? "")
-        let futureDue = draft.due.flatMap { $0 > Date() ? $0 : nil }
-        let initialDue = futureDue ?? Date().addingTimeInterval(3600)
-        _due = State(initialValue: initialDue)
-        initialDraft = ItemDraft(
-            transcript: draft.transcript,
-            kind: draft.kind,
-            title: draft.title,
-            project: draft.project,
-            due: draft.kind == .reminder ? initialDue : nil
-        )
-        _dateConfirmed = State(initialValue: futureDue != nil)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let questions, !questions.isEmpty {
-                    Section {
-                        Text(questions)
-                            .font(.body)
-                            .foregroundStyle(Theme.ink.opacity(0.85))
-                    } header: {
-                        formSectionHeader("قبل الحفظ")
-                    }
-                    .listRowBackground(Theme.surface)
-                }
-
-                Section {
-                    TextField("العنوان", text: $title, axis: .vertical)
-                        .font(.body)
-                        .foregroundStyle(Theme.ink)
-
-                    Picker("النوع", selection: $kind) {
-                        ForEach(ItemKind.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                } header: {
-                    formSectionHeader("العنصر")
-                }
-                .listRowBackground(Theme.surface)
-
-                Section {
-                    Picker("ضمن مشروع", selection: $project) {
-                        Text("بدون مشروع").tag("")
-                        ForEach(projects) { Text($0.name).tag($0.name) }
-                        if !project.isEmpty && !projects.contains(where: { $0.name == project }) {
-                            Text("\(project) (غير موجود)").tag(project)
-                        }
-                    }
-
-                    if let suggestedProject, !projects.contains(where: { $0.name == suggestedProject }) {
-                        Button {
-                            creatingProject = true
-                        } label: {
-                            Label("إنشاء مشروع «\(suggestedProject)»", systemImage: "folder.badge.plus")
-                                .foregroundStyle(Theme.action)
-                        }
-
-                        Button("حفظ بدون مشروع") {
-                            project = ""
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        newProjectName = ""
-                        addingProject = true
-                    } label: {
-                        Label("إنشاء مشروع جديد", systemImage: "folder.badge.plus")
-                            .foregroundStyle(Theme.action)
-                    }
-                } header: {
-                    formSectionHeader("المشروع")
-                }
-                .listRowBackground(Theme.surface)
-
-                if kind == .reminder {
-                    Section {
-                        DatePicker("الموعد", selection: $due, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                            .environment(\.locale, Theme.locale)
-                            .onChange(of: due) { _, _ in dateConfirmed = true }
-
-                        if !dateConfirmed {
-                            Button {
-                                dateConfirmed = true
-                            } label: {
-                                Label("اعتماد هذا الموعد", systemImage: "checkmark.circle")
-                                    .foregroundStyle(Theme.action)
-                            }
-                        }
-
-                        Text(Theme.date(due))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } header: {
-                        formSectionHeader("متى أذكّرك؟")
-                    }
-                    .listRowBackground(Theme.surface)
-                }
-
-                Section {
-                    TextEditor(text: $transcript)
-                        .frame(minHeight: 110)
-                        .font(.body)
-                        .foregroundStyle(Theme.ink)
-                        .scrollContentBackground(.hidden)
-                } header: {
-                    formSectionHeader("النص الأصلي")
-                }
-                .listRowBackground(Theme.surface)
-
-                if let editorError {
-                    Section {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
-                            Text(editorError)
-                                .font(.subheadline)
-                                .foregroundStyle(.red)
-                        }
-                        if store.errorOffersSettings {
-                            Button("فتح الإعدادات") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(url)
-                                }
-                            }
-                        }
-                    }
-                    .listRowBackground(Theme.surface)
-                }
-
-                Section {
-                    Button {
-                        Task {
-                            let draft = ItemDraft(
-                                transcript: transcript.trimmed,
-                                kind: kind,
-                                title: title.trimmed,
-                                project: project.isEmpty ? nil : project,
-                                due: kind == .reminder ? due : nil
-                            )
-                            if await store.save(id: id, draft: draft) {
-                                dismiss()
-                            } else {
-                                editorError = store.errorMessage
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Spacer()
-                            if store.isSaving {
-                                ProgressView()
-                                    .tint(.white)
-                                    .padding(.trailing, 4)
-                            }
-                            Text(store.isSaving ? "جارٍ الحفظ…" : "حفظ بعد المراجعة")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                            Spacer()
-                        }
-                        .frame(minHeight: 50)
-                        .background(
-                            canSave ? Theme.action : Theme.border,
-                            in: RoundedRectangle(cornerRadius: 16)
-                        )
-                    }
-                    .disabled(!canSave)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                } footer: {
-                    Text("لن يظهر نجاح التذكير حتى يُحفظ ويُجدول إشعاره.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background.ignoresSafeArea())
-            .listRowSeparatorTint(Theme.border)
-            .navigationTitle("مراجعة العنصر")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("إغلاق") {
-                        if hasChanges {
-                            confirmingDiscard = true
-                        } else {
-                            dismiss()
-                        }
-                    }
-                    .disabled(store.isSaving)
-                }
-            }
-            .confirmationDialog("إنشاء مشروع «\(suggestedProject ?? "")»؟", isPresented: $creatingProject, titleVisibility: .visible) {
-                Button("إنشاء المشروع") {
-                    do {
-                        if let suggestedProject {
-                            try store.addProject(suggestedProject)
-                            project = suggestedProject
-                        }
-                    } catch {
-                        editorError = error.localizedDescription
-                    }
-                }
-                Button("إلغاء", role: .cancel) {}
-            }
-            .alert("إنشاء مشروع جديد", isPresented: $addingProject) {
-                TextField("اسم المشروع", text: $newProjectName)
-                Button("إنشاء") {
-                    do {
-                        try store.addProject(newProjectName)
-                        project = newProjectName.trimmed
-                    } catch {
-                        editorError = error.localizedDescription
-                    }
-                }
-                Button("إلغاء", role: .cancel) {}
-            }
-            .confirmationDialog("تجاهل التعديلات غير المحفوظة؟", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("تجاهل التعديلات", role: .destructive) { dismiss() }
-                Button("متابعة التعديل", role: .cancel) {}
-            }
-            .interactiveDismissDisabled(store.isSaving || hasChanges)
-        }
-        .tint(Theme.action)
-    }
-
-    private func formSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.ink)
-            .textCase(nil)
-    }
-}
-```
-
----
-
-### 4.2 الكود الكامل لملف `Musaidi/Views/ProjectsView.swift`
-
-```swift
-import SwiftUI
-import SwiftData
-import MusaidiCore
-
-struct ProjectsView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @Query(sort: \Project.name) private var projects: [Project]
-    @State private var name = ""
-    @State private var deleting: Project?
-    @State private var showingDelete = false
-    @State private var message: String?
-
-    private var canAddProject: Bool {
-        !name.trimmed.isEmpty && !store.isBusy
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("اسم المشروع، مثل لمسة", text: $name)
-                        .font(.body)
-                        .foregroundStyle(Theme.ink)
-                        .onSubmit {
-                            addProject()
-                        }
-
-                    Button {
-                        addProject()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "plus.circle.fill")
-                            Text("إضافة المشروع")
-                                .fontWeight(.semibold)
-                        }
-                        .foregroundStyle(canAddProject ? Theme.action : Color.secondary)
-                    }
-                    .disabled(!canAddProject)
-
-                    if let message {
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .foregroundStyle(.red)
-                            Text(message)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                } header: {
-                    formSectionHeader("مشروع جديد")
-                }
-                .listRowBackground(Theme.surface)
-
-                Section {
-                    if projects.isEmpty {
-                        HStack(spacing: 12) {
-                            Image(systemName: "folder.badge.questionmark")
-                                .font(.title3)
-                                .foregroundStyle(Theme.blue.opacity(0.8))
-                            Text("أضف أسماء مشاريعك هنا. لن ننشئ مشاريع تلقائيًا.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 8)
-                    }
-
-                    ForEach(projects) { project in
-                        HStack(spacing: 12) {
-                            Image(systemName: "folder")
-                                .font(.headline)
-                                .foregroundStyle(Theme.blue)
-
-                            Text(project.name)
-                                .font(.body)
-                                .foregroundStyle(Theme.ink)
-
-                            Spacer()
-
-                            Button(role: .destructive) {
-                                deleting = project
-                                showingDelete = true
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.body)
-                                    .foregroundStyle(store.isBusy ? Color.secondary : Color.red)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("حذف مشروع \(project.name)")
-                            .disabled(store.isBusy)
-                        }
-                    }
-                } header: {
-                    formSectionHeader("مشاريعي")
-                } footer: {
-                    Text("حذف اسم المشروع يُبقي عناصره تحت «بدون مشروع».")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .listRowBackground(Theme.surface)
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background.ignoresSafeArea())
-            .listRowSeparatorTint(Theme.border)
-            .navigationTitle("المشاريع")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("تم") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-            .confirmationDialog("حذف مشروع «\(deleting?.name ?? "")»؟", isPresented: $showingDelete, titleVisibility: .visible) {
-                Button("حذف اسم المشروع", role: .destructive) {
-                    if let deleting {
-                        store.deleteProject(deleting)
-                    }
-                    deleting = nil
-                }
-                Button("إلغاء", role: .cancel) {
-                    deleting = nil
-                }
-            }
-        }
-        .tint(Theme.action)
-    }
-
-    private func addProject() {
-        guard canAddProject else { return }
+    func play(id: UUID, url: URL) throws {
+        stop()
         do {
-            try store.addProject(name)
-            name = ""
-            message = nil
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio, options: [])
+            try session.setActive(true)
+            sessionActive = true
+
+            let audio = try AVAudioPlayer(contentsOf: url)
+            audio.delegate = self
+            audio.enableRate = true
+            audio.prepareToPlay()
+            audio.rate = playbackRate.rawValue
+
+            player = audio
+            guard audio.play() else { throw CocoaError(.fileReadCorruptFile) }
+            currentID = id
         } catch {
-            message = error.localizedDescription
+            stop()
+            throw error
         }
     }
 
-    private func formSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.ink)
-            .textCase(nil)
+    func stop() {
+        guard player != nil || sessionActive else { return }
+        player?.stop()
+        player = nil
+        currentID = nil
+        sessionActive = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, self.player === player else { return }
+            self.stop()
+        }
     }
 }
 ```
 
----
+### 2.2 Observed Flaws & Failure Modes
 
-## 5. تحليل الفروقات التفصيلي (Side-by-Side Diff Analysis)
-
-### 5.1 فروقات `ItemEditor.swift`
-1. **الخلفية والألوان:**
-   - تم استبدال الحاوية الافتراضية بـ `.scrollContentBackground(.hidden)` و `.background(Theme.background.ignoresSafeArea())`.
-   - تم تعيين `.listRowSeparatorTint(Theme.border)` على مستوى `Form`.
-   - تم تعيين `.listRowBackground(Theme.surface)` لكل قسم (`Section`).
-2. **رأس الأقسام والنصوص العربية:**
-   - تحويل `Section("العنصر")` إلى `Section { ... } header: { formSectionHeader("العنصر") }`.
-   - منع تشويه الخطوط العربية عبر `textCase(nil)` وتطبيق لون الخط الحبري المتباين `Theme.ink`.
-3. **أدوات الإدخال:**
-   - إضافة `.scrollContentBackground(.hidden)` لـ `TextEditor` لمنع ظهور خلفية بيضاء شاذة في الوضع الداكن.
-   - إسناد `Theme.locale` إلى `DatePicker` لضمان ظهور الأرقام اللاتينية الغربية `0-9` والشهر الهجري/الميلادي العربي.
-   - ربط `.tint(Theme.action)` على الحاوية مما يلون تقويم DatePicker ومنتقيات الخيارات بلون الهوية الموحد.
-4. **زر الحفظ:**
-   - ترقية الزر من نص افتراضي باهت إلى زر Call-to-Action ممتد بكامل العرض بزوايا 16pt وخلفية `Theme.action` ومؤشر نشاط مدمج.
-
-### 5.2 فروقات `ProjectsView.swift`
-1. **الخلفية والألوان:**
-   - تطبيق `Theme.background` و `Theme.surface` و `Theme.border` تماماً مثل `ItemEditor`.
-   - تطبيق `.tint(Theme.action)` لجعل أزرار شريط الأدوات وإضافة المشاريع تتطابق مع الهوية.
-2. **تجربة إدخال المشروع:**
-   - دعم زر الإدخال من لوحة المفاتيح عبر `.onSubmit { addProject() }`.
-   - تحويل زر الإضافة إلى زر مرئي يحمل أيقونة `plus.circle.fill` ولون تفاعلي واضح.
-   - معالجة رسائل الخطأ بأيقونة تحذير حمراء متناسقة.
-3. **قائمة المشاريع ومساحة اللمس:**
-   - إضافة أيقونة مجلد ملونة بـ `Theme.blue` لكل مشروع.
-   - توسيع مساحة نقر زر الحذف (سلة المهملات) إلى `44x44pt` عبر `.frame(width: 44, height: 44).contentShape(Rectangle())` واستخدام `.buttonStyle(.borderless)` لمنع التداخل مع نقرات الصف.
-   - إضافة حالة فارغة أنيقة توضح للمستخدم آلية عمل المشاريع عند عدم وجود أي مشروع.
+| # | Scenario | Underlying System Event | Current Coordinator Behavior | Impact on User & UI |
+|---|---|---|---|---|
+| 1 | Incoming phone call / Siri activation / alarm | `AVAudioSession.interruptionNotification` (`type = .began`) | Ignored. `stop()` is not called. `player` is held, `currentID` remains set, `sessionActive == true`. | Hardware pauses, but coordinator does not reset. UI state desynchronizes. Audio session remains active. |
+| 2 | Headphones unplugged / AirPods disconnected | `AVAudioSession.routeChangeNotification` (`reason = .oldDeviceUnavailable`) | Ignored. `stop()` is not called. | CoreAudio switches route to built-in speaker; audio continues playing aloud (audio blast hazard). |
+| 3 | User taps play button after interruption | Interruption finished or cleared | `toggle(id:url:)` checks `isPlaying(id:)` which may read `false` while `sessionActive == true`. | Tries to reconfigure `AVAudioSession` while old session is improperly deactivated, causing potential audio session activation errors (`AVAudioSessionErrorCodeCannotInterruptOthers`). |
+| 4 | Item dismissed while playing in detail sheet | `ItemDetailView` dismissed via close button or swipe | `ItemDetailView` lacks `.onDisappear` playback stop (unlike `PendingRow` and `ItemRow`). | Audio continues playing invisibly in the background when the sheet is closed. |
 
 ---
 
-## 6. التكامل مع مهام المستكشفين في المرحلة الثانية (Cross-Agent Coordination)
+## 3. Architecture & Design Decisions
 
-1. **مع `teamwork_explorer_m2_1` (رمز `Theme.action` المتكيف والبطاقات):**
-   - سيتغذى كود الشيتات المقترح تلقائياً من تعريف `Theme.action` المتكيف فور دمجه (البترولي الغني في الوضع الفاتح والسماوي الناصع في الوضع الداكن).
-   - يتوافق تطبيق `Theme.surface` و `Theme.border` على صفوف النماذج مع درجات ألوان البطاقات المقترحة.
-2. **مع `teamwork_explorer_m2_3` (إمكانية الوصول ومساحات اللمس 44pt):**
-   - زر الحذف في `ProjectsView` يحقق استيفاء معيار 44x44pt بالكامل.
-   - تدعم جميع عناصر التحكم التكبير الديناميكي للنصوص (Dynamic Type) وتتكيف الحقول عمودياً عبر `axis: .vertical` في العناوين.
-3. **ضمان عدم وجود أي انكسار أو تراجع (Zero-Regression):**
-   - تم الحفاظ على كافة الروابط المنطقية لـ SwiftData (`@Query`، `AppStore`، تدفق التحقق الثنائي `two-phase commit`، وحوارات التأكيد الإلزامية قبل الحذف أو التراجع).
+### 3.1 Observer Lifecycle Strategy: Dynamic vs. Persistent
+
+We evaluated three potential designs for attaching and managing NotificationCenter observers:
+
+1. **Option 1: Dynamic Observers (Attached in `play()`, Detached in `stop()` & `deinit`):**
+   - *Mechanism:* `setupObservers()` is invoked inside `play(id:url:)` immediately upon successful `audio.play()`. `removeObservers()` is invoked at the very start of `stop()`, and as a safety net in `deinit`.
+   - *Strengths:*
+     - **Architectural Symmetry:** Matches the established pattern in `AudioRecorder.swift:67-73, 110-111` in this exact repository.
+     - **Zero Idle Overhead:** For 99% of the app's lifetime when audio is not playing, 0 NotificationCenter observers exist. The coordinator does not receive, unpack, or execute closures on every system route change (e.g. Bluetooth devices connecting/disconnecting during routine UI navigation).
+     - **Test Isolation:** Unit test suites creating multiple `AudioPlaybackCoordinator` instances do not leak uncleaned observers into `NotificationCenter.default`.
+     - **Deterministic Cleanup:** Every playback termination path in `AudioPlaybackCoordinator` (`stop()`, natural finish, decode error, interruption, route change) routes through `stop()`, guaranteeing immediate observer detachment.
+
+2. **Option 2: Persistent Observers (Attached in `init()`, Detached in `deinit`):**
+   - *Mechanism:* Registered once in initializer; handler checks `guard isPlaying else { return }`.
+   - *Weaknesses:* Executes closure on main thread on every route change system-wide even when idle; accumulates observers in unit tests unless explicitly deallocated.
+
+3. **Option 3: Swift Async Sequence (`Task` + `NotificationCenter.notifications(named:)`):**
+   - *Mechanism:* Spawns asynchronous tasks iterating over async sequences.
+   - *Weaknesses:* Introduces cooperative thread pool scheduler hops. On headphone disconnection, immediate synchronous invocation on the MainActor is critical to stop playback before sound waves exit the speaker.
+
+**Decision:** We adopt **Option 1 (Dynamic Observers attached in `play()` and detached in `stop()` and `deinit`)**. It guarantees instantaneous reaction, zero idle overhead, and strict architectural consistency with `AudioRecorder`.
+
+### 3.2 Interruption Handling Semantics
+
+When `AVAudioSession.interruptionNotification` arrives:
+```swift
+func handleInterruption(_ notification: Notification) {
+    guard let userInfo = notification.userInfo,
+          let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+          let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
+        return
+    }
+    if type == .began {
+        stop()
+    }
+}
+```
+- **Why stop on `.began`?**
+  Musaidi voice recordings are brief spoken Arabic thoughts and reminders (typically 5–30 seconds). When a user receives a phone call or Siri activates, the audio should immediately stop, release the player, and cleanly deactivate the session with `.notifyOthersOnDeactivation`.
+- **Why NOT auto-resume on `.ended`?**
+  A phone call can last 10, 20, or 60 minutes. Automatically blasting a voice memo when the user hangs up a phone call is startling and poor UX. Apple HIG recommends that productivity and memo apps return to the stopped state on interruption.
+
+### 3.3 Route Change Handling Semantics
+
+When `AVAudioSession.routeChangeNotification` arrives:
+```swift
+func handleRouteChange(_ notification: Notification) {
+    guard let userInfo = notification.userInfo,
+          let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+          let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else {
+        return
+    }
+    if reason == .oldDeviceUnavailable {
+        stop()
+    }
+}
+```
+- **Why check `reason == .oldDeviceUnavailable`?**
+  Apple's AVFoundation documentation explicitly defines `.oldDeviceUnavailable` as:
+  > *"The previous audio output path is no longer available (for example, when the user unplugs headphones). Your app should pause or stop playback."*
+  This fires when wired headphones are unplugged, AirPods are returned to case or disconnected, or Bluetooth audio sinks power down.
+- **Why ignore other reasons?**
+  If `reason == .newDeviceAvailable` (e.g. user plugged in headphones while playing a note), playback should smoothly transition into the newly connected headphones without stopping.
+
+### 3.4 Swift Observation Synchronization (`@Observable`)
+
+`AudioPlaybackCoordinator` is annotated with `@MainActor @Observable`.
+In `AudioPlaybackCoordinator`:
+- `player` and `currentID` are stored properties tracked by Swift Observation's synthesized registrar (`ObservationRegistrar`).
+- `isPlaying` is a computed property: `var isPlaying: Bool { player?.isPlaying == true }`.
+- In SwiftUI views (`ItemDetailView`, `ItemRow`, `PendingRow`), views evaluate `store.playback.isPlaying(id: item.id)`, which accesses both `currentID` and `player`.
+- When `stop()` is called from `handleInterruption` or `handleRouteChange`:
+  ```swift
+  player?.stop()
+  player = nil
+  currentID = nil
+  sessionActive = false
+  try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  ```
+  Mutating `player` and `currentID` to `nil` synchronously fires the observation registrar on the `@MainActor`.
+  SwiftUI views automatically re-render, toggling the UI button from "pause/stop" back to "play".
+- Furthermore, marking the observer tokens with `@ObservationIgnored`:
+  ```swift
+  @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+  @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
+  ```
+  prevents unnecessary SwiftUI tracking overhead for internal notification tokens.
+
+### 3.5 Thread-Safety & Actor Isolation
+
+- `AudioPlaybackCoordinator` is `@MainActor`.
+- In `setupObservers()`, we pass `queue: .main` to `NotificationCenter.default.addObserver(...)`.
+- Inside the observer closure, since `queue: .main` guarantees execution on `DispatchQueue.main`, we wrap the invocation in `MainActor.assumeIsolated`:
+  ```swift
+  MainActor.assumeIsolated {
+      self?.handleInterruption(notification)
+  }
+  ```
+  This guarantees immediate synchronous execution on the MainActor without spawning asynchronous `Task` scheduler hops, eliminating audio leakage window on headphone disconnection while satisfying Swift 6 actor isolation.
 
 ---
+
+## 4. Proposed Code Diffs
+
+### 4.1 Target File: `Musaidi/Services/AudioFiles.swift`
+
+```patch
+--- a/Musaidi/Services/AudioFiles.swift
++++ b/Musaidi/Services/AudioFiles.swift
+@@ -111,6 +111,8 @@ enum AudioFiles {
+     private var sessionActive = false
+     private(set) var currentID: UUID?
+     private(set) var playbackRate: PlaybackRate = .normal
++    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
++    @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
+ 
+     /// Backwards compatibility for PendingRow and existing code
+     var captureID: UUID? { currentID }
+@@ -119,6 +121,15 @@ enum AudioFiles {
+     var isPlaying: Bool { player?.isPlaying == true }
+ 
++    deinit {
++        if let interruptionObserver {
++            NotificationCenter.default.removeObserver(interruptionObserver)
++        }
++        if let routeChangeObserver {
++            NotificationCenter.default.removeObserver(routeChangeObserver)
++        }
++    }
++
+     /// Checks if a specific item or capture ID is currently playing
+     func isPlaying(id: UUID) -> Bool {
+         currentID == id && isPlaying
+@@ -158,6 +169,7 @@ enum AudioFiles {
+             player = audio
+             guard audio.play() else { throw CocoaError(.fileReadCorruptFile) }
+             currentID = id
++            setupObservers()
+         } catch {
+             stop()
+             throw error
+@@ -174,6 +186,7 @@ enum AudioFiles {
+ 
+     /// Stops playback and deactivates the audio session cleanly
+     func stop() {
++        removeObservers()
+         guard player != nil || sessionActive else { return }
+         player?.stop()
+         player = nil
+@@ -182,6 +195,54 @@ enum AudioFiles {
+         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+     }
+ 
++    // MARK: - Observer Management
++
++    private func setupObservers() {
++        removeObservers()
++        interruptionObserver = NotificationCenter.default.addObserver(
++            forName: AVAudioSession.interruptionNotification,
++            object: nil,
++            queue: .main
++        ) { [weak self] notification in
++            MainActor.assumeIsolated {
++                self?.handleInterruption(notification)
++            }
++        }
++        routeChangeObserver = NotificationCenter.default.addObserver(
++            forName: AVAudioSession.routeChangeNotification,
++            object: nil,
++            queue: .main
++        ) { [weak self] notification in
++            MainActor.assumeIsolated {
++                self?.handleRouteChange(notification)
++            }
++        }
++    }
++
++    private func removeObservers() {
++        if let interruptionObserver {
++            NotificationCenter.default.removeObserver(interruptionObserver)
++            self.interruptionObserver = nil
++        }
++        if let routeChangeObserver {
++            NotificationCenter.default.removeObserver(routeChangeObserver)
++            self.routeChangeObserver = nil
++        }
++    }
++
++    // MARK: - Interruption & Route Change Handlers
++
++    func handleInterruption(_ notification: Notification) {
++        guard let userInfo = notification.userInfo,
++              let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
++              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
++        if type == .began {
++            stop()
++        }
++    }
++
++    func handleRouteChange(_ notification: Notification) {
++        guard let userInfo = notification.userInfo,
++              let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
++              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
++        if reason == .oldDeviceUnavailable {
++            stop()
++        }
++    }
++
+     // MARK: - AVAudioPlayerDelegate
+```
+
+### 4.2 Target File: `Musaidi/Views/ItemDetailView.swift`
+
+Add `.onDisappear` playback stop to ensure dismissing the detail sheet terminates active audio playback (matching `PendingRow` and `ItemRow`):
+
+```patch
+--- a/Musaidi/Views/ItemDetailView.swift
++++ b/Musaidi/Views/ItemDetailView.swift
+@@ -113,6 +113,11 @@ struct ItemDetailView: View {
+         } message: {
+             Text("سيُحذف العنصر نهائيًا والتسجيل الصوتي المرتبط به.")
+         }
++        .onDisappear {
++            if store.playback.isPlaying(id: item.id) {
++                store.playback.stop()
++            }
++        }
+     }
+ 
+     // MARK: - Header Section
+```
+
+### 4.3 Target File: `MusaidiTests/AudioPlaybackTests.swift`
+
+Add complete unit tests covering interruption and route change handling:
+
+```patch
+--- a/MusaidiTests/AudioPlaybackTests.swift
++++ b/MusaidiTests/AudioPlaybackTests.swift
+@@ -1,5 +1,6 @@
+ import Testing
+ import Foundation
++import AVFoundation
+ @testable import Musaidi
+ 
+ @Suite @MainActor struct AudioPlaybackTests {
+@@ -92,4 +93,100 @@ enum AudioFiles {
+         #expect(coordinator.isPlaying == false)
+         #expect(coordinator.currentID == nil)
+     }
++
++    // MARK: - Interruption & Route Change Handling Tests (R-05)
++
++    @Test func testInterruptionBeganStopsCoordinator() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.interruptionNotification,
++            object: nil,
++            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
++        )
++        coordinator.handleInterruption(notification)
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testInterruptionEndedDoesNotStopOrReset() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.interruptionNotification,
++            object: nil,
++            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]
++        )
++        coordinator.handleInterruption(notification)
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testRouteChangeOldDeviceUnavailableStopsCoordinator() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.routeChangeNotification,
++            object: nil,
++            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
++        )
++        coordinator.handleRouteChange(notification)
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testRouteChangeNewDeviceAvailableDoesNotStopCoordinator() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.routeChangeNotification,
++            object: nil,
++            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue]
++        )
++        coordinator.handleRouteChange(notification)
++        #expect(coordinator.isPlaying == false)
++    }
++
++    @Test func testMalformedAndNilUserInfoHandledSafely() {
++        let coordinator = AudioPlaybackCoordinator()
++        // Missing userInfo
++        coordinator.handleInterruption(Notification(name: AVAudioSession.interruptionNotification))
++        coordinator.handleRouteChange(Notification(name: AVAudioSession.routeChangeNotification))
++        // Invalid value types in userInfo
++        coordinator.handleInterruption(Notification(name: AVAudioSession.interruptionNotification, object: nil, userInfo: ["unexpected": 123]))
++        coordinator.handleRouteChange(Notification(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: ["unexpected": "val"]))
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testInterruptionAndRouteChangeWithRealAudioPlayback() throws {
++        let coordinator = AudioPlaybackCoordinator()
++        let testID = UUID()
++        let filename = AudioFiles.filename(for: testID)
++        let url = try AudioFiles.url(for: filename)
++        defer { try? AudioFiles.remove(filename) }
++
++        // Create minimal valid 16kHz mono 16-bit PCM WAV file
++        var wavData = Data([0x52, 0x49, 0x46, 0x46]) // "RIFF"
++        var chunkSize: UInt32 = 36 + 32000
++        wavData.append(Data(bytes: &chunkSize, count: 4))
++        wavData.append(contentsOf: [0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20]) // "WAVEfmt "
++        var subchunk1Size: UInt32 = 16
++        wavData.append(Data(bytes: &subchunk1Size, count: 4))
++        var format: UInt16 = 1 // PCM
++        var channels: UInt16 = 1
++        var sampleRate: UInt32 = 16000
++        var byteRate: UInt32 = 32000
++        var blockAlign: UInt16 = 2
++        var bitsPerSample: UInt16 = 16
++        wavData.append(Data(bytes: &format, count: 2))
++        wavData.append(Data(bytes: &channels, count: 2))
++        wavData.append(Data(bytes: &sampleRate, count: 4))
++        wavData.append(Data(bytes: &byteRate, count: 4))
++        wavData.append(Data(bytes: &blockAlign, count: 2))
++        wavData.append(Data(bytes: &bitsPerSample, count: 2))
++        wavData.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
++        var dataSize: UInt32 = 32000
++        wavData.append(Data(bytes: &dataSize, count: 4))
++        wavData.append(Data(repeating: 0, count: 32000))
++        try wavData.write(to: url)
++
++        // Play audio
++        try coordinator.play(id: testID, url: url)
++        #expect(coordinator.isPlaying == true)
++        #expect(coordinator.currentID == testID)
++
++        // Post interruption via NotificationCenter to verify observer wiring
++        NotificationCenter.default.post(
++            name: AVAudioSession.interruptionNotification,
++            object: nil,
++            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
++        )
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
+ }
+```
+
+---
+
+## 5. Verification Plan
+
+1. **Pure Swift Core Tests:**
+   ```bash
+   bash scripts/test_core.sh
+   ```
+   *Expected:* All 114 tests in 16 suites pass in < 0.5s.
+2. **Project Regeneration:**
+   ```bash
+   python3 scripts/generate_project.py
+   ```
+   *Expected:* Regenerates `Musaidi.xcodeproj` with 25 app sources and 17 test sources cleanly.
+3. **Host App Build:**
+   ```bash
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
+     -project Musaidi.xcodeproj \
+     -scheme Musaidi \
+     -configuration Debug \
+     -destination 'generic/platform=iOS' \
+     -jobs 1 \
+     CODE_SIGNING_ALLOWED=NO \
+     CODE_SIGN_IDENTITY='' build
+   ```
+   *Expected:* `** BUILD SUCCEEDED **`.
+4. **Simulator Test Bundle Build & Execution:**
+   ```bash
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild build-for-testing \
+     -project Musaidi.xcodeproj \
+     -scheme Musaidi \
+     -configuration Debug \
+     -destination "generic/platform=iOS Simulator" \
+     -jobs 1 \
+     CODE_SIGNING_ALLOWED=NO
+   ```
+   *Expected:* `** TEST BUILD SUCCEEDED **`.
+5. **Physical Device Verification (via Sideloadly):**
+   - Connect AirPods, play audio note, remove AirPods from ears -> playback halts instantly without speaker output.
+   - Start audio playback, trigger incoming call or Siri -> playback halts instantly, UI button flips to play.

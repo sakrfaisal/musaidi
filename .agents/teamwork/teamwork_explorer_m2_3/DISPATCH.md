@@ -1,27 +1,30 @@
-## 2026-11-01T13:09:07Z
-You are a teamwork_explorer subagent for Milestone 2: Design System Polish & Universal Accessibility.
-Your Working Directory: /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_3/
-You must write coordination and state files only to your working directory.
+## 2026-11-07T21:30:00Z
 
-MANDATORY FIRST STEP: Read the authoritative user request at:
-/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/ORIGINAL_REQUEST.md
-Also read the project architecture at:
-/Users/sakhr/projects/ai_voice_assistant/PROJECT.md
-And review the UI/UX audit report at:
-/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/orchestrator/UI_UX_REPORT.md
+# Explorer 3 Dispatch: Milestone 2 — Background Task Lifecycle (R-07)
 
-Task: Explore Universal Accessibility & Touch Target Expansions
-1. Examine:
-   - `Musaidi/Views/SettingsView.swift`: Line 24 `.frame(minHeight: 32)` violates the 44pt touch target standard. Propose expanding to `.frame(minHeight: 44)`.
-   - `Musaidi/Views/ItemRow.swift:30-31`, `Musaidi/Views/PendingRow.swift:58`, `Musaidi/Views/ProjectsView.swift:31`: Trash and action buttons using `.labelStyle(.iconOnly)` have small hit areas (~20pt). Propose `.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())`.
-   - `Musaidi/Views/Theme.swift`: Create a reusable ViewModifier `.musaidiTouchTarget(minSize: 44)` to guarantee minimum 44x44pt touch areas across all interactive icons.
-2. Dynamic Type & AX Text Scaling:
-   - Examine `ItemSummary.swift:53` fixed `42x42pt` icon frame and `HomeView.swift` button minHeight `180pt`.
-   - Ensure layouts expand gracefully without clipping under largest accessibility text sizes (`AX1` through `AX5`).
-3. Provide concrete, copy-paste ready Swift code snippets in your report.
+## Identity & Assignment
+- Working directory: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_3`
+- Role: App Lifecycle & Background Task Explorer (`teamwork_explorer`)
+- Scope: R-07 (Protect in-flight proposal processing with `UIBackgroundTaskIdentifier`)
+- Target files to investigate:
+  - `Musaidi/Services/AppStore.swift:104-125, 230-310` (`processQueue` and background task handling)
+  - `Musaidi/App/MusaidiApp.swift` (scene phase changes, background triggers)
+  - `MusaidiTests/PersistenceTests.swift`
 
-Key Constraints:
-- Read-only: do NOT modify any source code.
-- Write your findings to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_3/analysis.md
-- Write your 5-component handoff report to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_3/handoff.md
-- Send completion message to orchestrator with summary and paths.
+## Mandatory Documents to Read First
+- ORIGINAL_REQUEST path: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/ORIGINAL_REQUEST.md`
+- Master Plan: `/Users/sakhr/projects/ai_voice_assistant/PROJECT_REVIEW.md` (§1 Application logic and business workflows, R-07)
+- Project Scope: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/orchestrator_2/PROJECT.md`
+
+## Investigation Questions & Tasks
+1. **R-07 (Background Task Protection):**
+   - Inspect `AppStore.swift:104-125` and the `processQueue()` method.
+   - What happens when a user records voice in Musaidi and immediately locks their iPhone or swipes to another app before Gemini returns the structured JSON proposal?
+   - Without a background task identifier, iOS suspends the app process within ~2-3 seconds, potentially dropping the network request or leaving the capture in an unfinished `.recorded` state until next app launch.
+   - How should `UIApplication.shared.beginBackgroundTask(withName: "Musaidi.ProcessQueue")` be wrapped around the processing queue loop?
+   - How should `expirationHandler` be handled cleanly? (e.g., mark queue as suspended/interrupted, safely end background task identifier).
+   - What happens in pure test environments where `UIApplication.shared` might not be initialized or might require checking `UIApplication.shared` or guarding against background execution?
+   - Design a clean, decoupled abstraction or protocol/closure (e.g. `backgroundTaskProvider` or `BackgroundActivityManager`) so that `AppStore` can run seamlessly in both iOS app runtime and headless simulator/XCTest suites.
+2. Provide concrete code diffs with exact line numbers and unit tests.
+
+Do NOT modify implementation code directly. Write your complete analysis and findings in `handoff.md` and send a message when done.

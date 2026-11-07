@@ -111,6 +111,11 @@ struct ItemDetailView: View {
         } message: {
             Text("سيُحذف العنصر نهائيًا والتسجيل الصوتي المرتبط به.")
         }
+        .onDisappear {
+            if store.playback.isPlaying(id: item.id) {
+                store.playback.stop()
+            }
+        }
     }
 
     // MARK: - Header Section

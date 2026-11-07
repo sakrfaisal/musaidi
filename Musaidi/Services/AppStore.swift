@@ -2,6 +2,52 @@ import Foundation
 import SwiftData
 import Observation
 import MusaidiCore
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Background Task Management (R-07)
+
+public protocol BackgroundTaskManaging: Sendable {
+    func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+#if canImport(UIKit)
+public final class ApplicationBackgroundTaskManager: BackgroundTaskManaging, @unchecked Sendable {
+    public init() {}
+    public func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expirationHandler)
+            }
+        } else {
+            return DispatchQueue.main.sync {
+                UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expirationHandler)
+            }
+        }
+    }
+    public func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                UIApplication.shared.endBackgroundTask(identifier)
+            }
+        } else {
+            DispatchQueue.main.sync {
+                UIApplication.shared.endBackgroundTask(identifier)
+            }
+        }
+    }
+}
+#endif
+
+public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked Sendable {
+    public init() {}
+    public func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier {
+        .invalid
+    }
+    public func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {}
+}
 
 @MainActor @Observable final class AppStore: ItemRepository {
     typealias ProposalProvider = @MainActor (CaptureInput, [String], AssistantPersona, @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> Proposal
@@ -17,6 +63,8 @@ import MusaidiCore
     @ObservationIgnored private var isForeground = true
     let connectivity: Connectivity
     @ObservationIgnored private let notifications: any ReminderScheduling
+    @ObservationIgnored private let backgroundTaskManager: any BackgroundTaskManaging
+    @ObservationIgnored private var backgroundTaskExpired = false
     @ObservationIgnored private let proposalProvider: ProposalProvider
     @ObservationIgnored private let usesLiveAnalysis: Bool
     @ObservationIgnored private let hasAPIConfiguration: Bool
@@ -55,13 +103,19 @@ import MusaidiCore
 
     init(container: ModelContainer, notifications: (any ReminderScheduling)? = nil,
          connectivity: Connectivity? = nil, proposalProvider: ProposalProvider? = nil,
-         analysisProvider: AnalysisProvider? = nil, contentEditProvider: ContentEditProvider? = nil) {
+         analysisProvider: AnalysisProvider? = nil, contentEditProvider: ContentEditProvider? = nil,
+         backgroundTaskManager: (any BackgroundTaskManaging)? = nil) {
         self.container = container
         context = container.mainContext
         self.notifications = notifications ?? NotificationService()
         self.connectivity = connectivity ?? Connectivity()
         self.analysisProvider = analysisProvider
         self.contentEditProvider = contentEditProvider
+        #if canImport(UIKit)
+        self.backgroundTaskManager = backgroundTaskManager ?? ApplicationBackgroundTaskManager()
+        #else
+        self.backgroundTaskManager = backgroundTaskManager ?? NoopBackgroundTaskManager()
+        #endif
         usesLiveAnalysis = proposalProvider == nil
         hasAPIConfiguration = proposalProvider != nil || analysisProvider != nil || Config.isConfigured
         self.proposalProvider = proposalProvider ?? { input, projects, persona, progress in
@@ -181,7 +235,7 @@ import MusaidiCore
             return
         }
         let id = UUID()
-        let filename = "\(id.uuidString).wav"
+        let filename = AudioFiles.filename(for: id)
         do {
             let url = try AudioFiles.url(for: filename)
             let capture = Capture(id: id, audioFilename: filename, state: .recording)
@@ -248,11 +302,21 @@ import MusaidiCore
         }
         isProcessing = true
         isFinishingRecording = false
-        defer { isProcessing = false; armRetry() }
+        backgroundTaskExpired = false
+        let backgroundTaskID = backgroundTaskManager.beginBackgroundTask(name: "Musaidi.ProcessQueue") { [weak self] in
+            Task { @MainActor in
+                self?.backgroundTaskExpired = true
+            }
+        }
+        defer {
+            backgroundTaskManager.endBackgroundTask(backgroundTaskID)
+            isProcessing = false
+            armRetry()
+        }
         do {
             // Re-fetch after each await so recordings arriving during an earlier request are drained too.
             // Pause starting the next request while the microphone is active; an existing request can finish.
-            while isForeground && connectivity.isOnline && !recorder.isRecording && !isStartingRecording && !isSaving {
+            while (isForeground || backgroundTaskID != .invalid) && !backgroundTaskExpired && connectivity.isOnline && !recorder.isRecording && !isStartingRecording && !isSaving {
                 guard let capture = try captures().first(where: {
                     $0.state == .queued && ($0.retryAt ?? .distantPast) <= Date()
                 }) else { break }
@@ -266,7 +330,8 @@ import MusaidiCore
                     let audio = try await Task.detached(priority: .userInitiated) {
                         try audioURL.map { try Data(contentsOf: $0) }
                     }.value
-                    let input = CaptureInput(text: capture.text, audio: audio,
+                    let mimeType = capture.audioFilename?.hasSuffix(".m4a") == true ? "audio/m4a" : "audio/wav"
+                    let input = CaptureInput(text: capture.text, audio: audio, audioMimeType: mimeType,
                         capturedAt: capture.createdAt, timeZoneID: capture.timeZoneID)
                     let currentPersona = self.persona
                     let analysis: AnalysisResult
@@ -551,7 +616,7 @@ extension AppStore {
                 session.command = "نفذ الأمر الصوتي على المسودة الحالية مع حفظ البنود غير المطلوبة."
                 session.candidate = nil
                 session.error = nil
-                let filename = UUID().uuidString + ".wav"
+                let filename = AudioFiles.filename(for: UUID())
                 let previousFilename = session.audioFilename
                 session.audioFilename = filename
                 item.editData = try JSONEncoder().encode(session); try persist()
@@ -578,7 +643,8 @@ extension AppStore {
                let edit = try? JSONDecoder().decode(ContentEdit.self, from: Data(previous.utf8)) {
                 snapshot.title = edit.title; snapshot.notes = edit.notes
             }
-            let input = CaptureInput(text: session.command, audio: audio, capturedAt: session.requestedAt, timeZoneID: TimeZone.current.identifier)
+            let mimeType = session.audioFilename?.hasSuffix(".m4a") == true ? "audio/m4a" : "audio/wav"
+            let input = CaptureInput(text: session.command, audio: audio, audioMimeType: mimeType, capturedAt: session.requestedAt, timeZoneID: TimeZone.current.identifier)
             if let contentEditProvider { session.candidate = try await contentEditProvider(input, snapshot) }
             else { session.candidate = try await assistantClient().edit(input: input, snapshot: snapshot) }
             if let candidate = session.candidate {

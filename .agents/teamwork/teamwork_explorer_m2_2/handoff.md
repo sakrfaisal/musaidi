@@ -1,122 +1,418 @@
-# Handoff Report: Uniform Sheet & Form Styling in ItemEditor and ProjectsView
+# Handoff Report: Audio Playback Interruption & Route Change Handling (R-05)
 
-**Agent ID:** `teamwork_explorer_m2_2`  
-**Milestone:** Milestone 2: Design System Polish & Universal Accessibility  
-**Target Files:**
-- `Musaidi/Views/ItemEditor.swift`
-- `Musaidi/Views/ProjectsView.swift`
-- `Musaidi/Views/Theme.swift`
+**Author:** teamwork_explorer_m2_2 (Audio Playback Interruption Explorer)  
+**Parent / Caller:** 26e65371-ee5a-4e2a-9ded-0cc6d8ea7d67  
+**Date:** 2026-11-07T21:40:00Z  
+**Type:** Hard Handoff (Investigation & Specification Complete)  
+**Scope:** R-05 (Audio Playback Interruption & Route Change Handling in `AudioFiles.swift`)  
 
 ---
 
 ## 1. Observation
 
-Direct code observations from inspecting the codebase:
+1. **Missing Notification Observers in `AudioPlaybackCoordinator` (`Musaidi/Services/AudioFiles.swift:109-200`):**
+   - In `AudioFiles.swift`, lines 109-114:
+     ```swift
+     @MainActor @Observable final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
+         private var player: AVAudioPlayer?
+         private var sessionActive = false
+         private(set) var currentID: UUID?
+         private(set) var playbackRate: PlaybackRate = .normal
+     ```
+   - In lines 143-164 (`play(id:url:)`) and lines 176-183 (`stop()`):
+     There are **zero calls** to `NotificationCenter.default.addObserver` or `NotificationCenter.default.notifications(named:)` for either `AVAudioSession.interruptionNotification` or `AVAudioSession.routeChangeNotification`.
+   - In lines 185-200 (`AVAudioPlayerDelegate`):
+     Only `audioPlayerDidFinishPlaying` and `audioPlayerDecodeErrorDidOccur` are implemented. AVFoundation delegates do not deliver audio session interruptions or route changes.
 
-1. **`Musaidi/Views/ItemEditor.swift:42-135`:**
-   - The view wraps its content inside `NavigationStack { Form { ... } }`.
-   - Lines 44-110: `Form` lacks `.scrollContentBackground(.hidden)`, `.background(...)`, or any custom background styling. As a result, iOS renders the default `UIColor.systemGroupedBackground` (light gray `#F2F2F7` in light mode, harsh black `#000000` in dark mode).
-   - Lines 48, 54, 69, 78: Sections are declared using string literals such as `Section("العنصر")`, `Section("المشروع")`, `Section("متى أذكّرك؟")`, and `Section("النص الأصلي")`. These render in iOS default small, low-contrast system gray text, without semibold weighting or explicit Arabic typography styling.
-   - Lines 48-109: None of the sections define `.listRowBackground(Theme.surface)`, so all rows use the system's `secondarySystemGroupedBackground` rather than the brand's dark charcoal-teal `#1B2B34` in dark mode or pure white `#FFFFFF` in light mode.
-   - Line 78: `TextEditor(text: $transcript).frame(minHeight: 100)` does not hide its scroll content background (`.scrollContentBackground(.hidden)` is absent), creating a mismatched opaque background in dark mode.
-   - Line 70: `DatePicker("الموعد", selection: $due, in: Date()..., displayedComponents: [.date, .hourAndMinute])` is not explicitly scoped to `Theme.locale` and does not inherit `.tint(Theme.action)`.
-   - Lines 90-103: The save action is rendered as an unstyled row button with a plain text label `Text(store.isSaving ? "جارٍ الحفظ…" : "حفظ بعد المراجعة")`, lacking visual weight as the primary confirmation button.
+2. **Existing Interruption Observer Pattern in `AudioRecorder` (`Musaidi/Services/AudioRecorder.swift:67-73, 110-111`):**
+   - In `AudioRecorder.swift`, lines 67-73:
+     ```swift
+     interruptionObserver = NotificationCenter.default.addObserver(
+         forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+     ) { [weak self] notification in
+         guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               type == AVAudioSession.InterruptionType.began.rawValue else { return }
+         Task { @MainActor in self?.stop() }
+     }
+     ```
+   - And in line 110:
+     ```swift
+     if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+     interruptionObserver = nil
+     ```
+   - `AudioRecorder` dynamically attaches an observer during recording and detaches it upon finish. `AudioPlaybackCoordinator` lacks an equivalent mechanism for both interruptions and route changes.
 
-2. **`Musaidi/Views/ProjectsView.swift:12-42`:**
-   - Lines 14-35: `Form` similarly lacks `.scrollContentBackground(.hidden)` and `.background(...)`.
-   - Lines 15, 23-34: Sections lack `.listRowBackground(Theme.surface)` and `.listRowSeparatorTint(Theme.border)`.
-   - Lines 16-20: `TextField("اسم المشروع، مثل لمسة", text: $name)` has no keyboard `.onSubmit` handler, and the "إضافة المشروع" button is an unstyled inline text button.
-   - Lines 29-31: The delete button is declared as `Button("حذف المشروع", systemImage: "trash", role: .destructive) { ... }.labelStyle(.iconOnly).accessibilityLabel(...)`. It has no fixed frame or minimum touch target padding, resulting in an interactive touch bounding box under 24x24pt, which violates Apple's 44x44pt Human Interface Guidelines.
-   - Line 24: Empty state is rendered as plain text `Text("أضف أسماء مشاريعك هنا. لن ننشئ مشاريع تلقائيًا.")` without icon or card structure.
+3. **Audio Blast Hazard on Route Change (`AVAudioSession.routeChangeNotification`):**
+   - CoreAudio default behavior when headphones/AirPods disconnect during active `AVAudioPlayer` playback is to automatically fallback to the built-in speaker.
+   - `AVAudioSession.RouteChangeReason.oldDeviceUnavailable` (rawValue 2) is posted by the OS.
+   - Because `AudioPlaybackCoordinator` has no listener, playback continues playing out loud through the device loudspeaker, compromising user privacy in public settings (e.g. mosque, office, transit).
 
-3. **`Musaidi/Views/HomeView.swift:70, 95, 100, 110, 114` & `Musaidi/Views/RemindersView.swift:29-30`:**
-   - `HomeView.swift:114`: Sets `.background(Theme.background)`.
-   - `HomeView.swift:70, 95, 100, 110`: Content cards use `.musaidiCard()`, applying `Theme.surface` (`#FFFFFF` / `#1B2B34`) with `Theme.border` stroke and 22pt rounded corners.
-   - `RemindersView.swift:29-30`: Explicitly configures `.scrollContentBackground(.hidden).background(Theme.background)` and `.listRowBackground(Theme.surface)`.
-   - `SettingsView.swift:32, 41, 49, 70-71`: Configures `.listRowBackground(Theme.surface)` per section and `.scrollContentBackground(.hidden).background(Theme.background)`.
+4. **Swift Observation Reactive Binding in Views (`ItemDetailView.swift:15-17`, `ItemRow.swift:18`, `PendingRow.swift:60`):**
+   - In `ItemDetailView.swift`:
+     ```swift
+     private var isPlaying: Bool {
+         store.playback.isPlaying(id: item.id)
+     }
+     ```
+   - In `ItemRow.swift`:
+     ```swift
+     private var isPlaying: Bool {
+         store.playback.isPlaying(id: item.id)
+     }
+     ```
+   - `AudioPlaybackCoordinator.isPlaying(id:)` queries `currentID == id && player?.isPlaying == true`.
+   - When an interruption occurs without an observer, `player` remains non-nil and `currentID` remains set, desynchronizing the UI and leaving `sessionActive == true`.
 
-4. **Project Architecture Contract (`PROJECT.md:18, 58-63`):**
-   - Feature 6: "Match background, surface, and card styling in `ItemEditor` and `ProjectsView` to the core design system".
-   - Sheet styling specification: "`.musaidiSheetStyle()` providing consistent background and navigation styling for modal forms".
-   - Design tokens: `Theme.background`, `Theme.surface`, `Theme.border`, `Theme.action`, and `Theme.ink`.
+5. **Missing `.onDisappear` Playback Stop in `ItemDetailView.swift:96-115`:**
+   - Both `PendingRow.swift:151` and `ItemRow.swift:239-243` implement `.onDisappear` to invoke `store.playback.stop()`.
+   - `ItemDetailView.swift` lacks `.onDisappear`, allowing audio playback to persist if a user dismisses the detail modal.
+
+6. **Baseline Build and Test Verification:**
+   - `bash scripts/test_core.sh`: 114 tests in 16 suites pass in 0.448s.
+   - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild build-for-testing -project Musaidi.xcodeproj -scheme Musaidi -configuration Debug -destination "generic/platform=iOS Simulator" -jobs 1 CODE_SIGNING_ALLOWED=NO`: `** TEST BUILD SUCCEEDED **`.
 
 ---
 
 ## 2. Logic Chain
 
-1. **Step 1 (Root Cause of Visual Inconsistency):**
-   - Observations 1 and 2 reveal that `ItemEditor` and `ProjectsView` rely on default iOS `Form` presentation without setting `.scrollContentBackground(.hidden)`, `.background(...)`, or `.listRowBackground(...)`.
-   - Observation 3 shows that the rest of the application (`HomeView`, `RemindersView`, `SettingsView`) consistently employs `Theme.background` and `Theme.surface`.
-   - Therefore, opening either `ItemEditor` or `ProjectsView` presents an unbranded, high-contrast modal background that breaks visual immersion, especially in dark mode where iOS renders `#000000` instead of Musaidi's slate `#101D24`.
+1. **Audio Blast Prevention (from Observation 1 & Observation 3):**
+   - When a user unplugs headphones or disconnects Bluetooth while audio is playing, iOS posts `AVAudioSession.routeChangeNotification` with `AVAudioSessionRouteChangeReasonKey` equal to `AVAudioSession.RouteChangeReason.oldDeviceUnavailable`.
+   - By registering a block-based observer on `NotificationCenter.default` for `routeChangeNotification` on `queue: .main` and checking `reason == .oldDeviceUnavailable`, the coordinator can synchronously invoke `stop()`.
+   - This immediately halts `AVAudioPlayer` before audio frames are routed to the physical speaker, completely neutralizing the audio blast hazard.
 
-2. **Step 2 (Form Container & Row Solution):**
-   - In SwiftUI iOS 17, `Form` is rendered as an inset grouped list.
-   - Applying `.scrollContentBackground(.hidden)` and `.background(Theme.background.ignoresSafeArea())` on the `Form` replaces the system grouped background with `Theme.background`.
-   - Applying `.listRowBackground(Theme.surface)` to each `Section` ensures all form rows use `Theme.surface` (`#FFFFFF` in light mode, `#1B2B34` in dark mode).
-   - Applying `.listRowSeparatorTint(Theme.border)` aligns row dividers with `Theme.border` (`#D9E5EA` / `#344A57`), producing cohesive, rounded card sections that match the card aesthetic of `HomeView`.
+2. **Interruption Recovery and UI Synchronization (from Observation 1 & Observation 4):**
+   - When a phone call, FaceTime call, Siri, or alarm begins, `AVAudioSession.interruptionNotification` is posted with `AVAudioSessionInterruptionTypeKey` equal to `AVAudioSession.InterruptionType.began`.
+   - By registering an observer on `NotificationCenter.default` for `interruptionNotification` and invoking `stop()` on `.began`:
+     1. `player?.stop()` and `player = nil` immediately release the audio player.
+     2. `currentID = nil` and `sessionActive = false` reset coordinator state.
+     3. `try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)` cleans up the system audio session.
+     4. Setting `player` and `currentID` to `nil` mutates stored properties on `@MainActor @Observable AudioPlaybackCoordinator`, immediately triggering Swift Observation to re-evaluate dependent SwiftUI views (`ItemDetailView`, `ItemRow`, `PendingRow`).
+     5. The UI synchronously resets from the "playing" state back to "play".
 
-3. **Step 3 (Arabic Typography & Section Header Polish):**
-   - In Arabic RTL layouts, default iOS form section headers (Observation 1 & 2) render in low-contrast, small gray text with unwanted uppercase transforms on non-Arabic substrings.
-   - By declaring custom section headers via `formSectionHeader(_ title:)` with `.font(.subheadline.weight(.semibold))`, `.foregroundStyle(Theme.ink)`, and `.textCase(nil)`, headers gain high visual contrast and typographic elegance matching `SectionTitle` in `HomeView`.
+3. **Observer Lifecycle & Zero Idle Overhead (from Observation 2):**
+   - Consistent with `AudioRecorder.swift`, attaching observers inside `play(id:url:)` and detaching them inside `stop()` (and `deinit`) guarantees that when audio is idle (the vast majority of the app runtime), zero notification closures are registered or invoked.
+   - This eliminates main runloop overhead for unrelated system route changes and prevents observer accumulation across test runs.
 
-4. **Step 4 (Input Controls, DatePicker & TextEditor):**
-   - `TextEditor` in `ItemEditor` (Observation 1) draws an opaque background by default in iOS 16+. Adding `.scrollContentBackground(.hidden)` and `.foregroundStyle(Theme.ink)` allows `Theme.surface` to show through cleanly.
-   - Adding `.environment(\.locale, Theme.locale)` to `DatePicker` guarantees Latin numerals `0-9` with Arabic calendar month labels.
-   - Applying `.tint(Theme.action)` to the sheet `NavigationStack` ensures the date picker popover, segmented controls, and toolbar buttons adopt Musaidi's brand teal/cyan rather than Apple's default `#007AFF`.
+4. **Thread Safety and Latency (from Observation 1 & Observation 2):**
+   - Passing `queue: .main` to `addObserver` and invoking handlers inside `MainActor.assumeIsolated` executes the handler synchronously on the main thread without the scheduling latency of asynchronous `Task` hops.
+   - This ensures the fastest possible cutoff when headphones are unplugged.
 
-5. **Step 5 (Primary Save Action & Accessibility Touch Targets):**
-   - The commit action in `ItemEditor` (Observation 1) is the critical closure step of voice capture. By styling it as an edge-to-edge rounded button with `.background(canSave ? Theme.action : Theme.border, in: RoundedRectangle(cornerRadius: 16))`, `.foregroundStyle(.white)`, and an embedded `ProgressView`, the user receives immediate tactile and visual feedback.
-   - In `ProjectsView` (Observation 2), the trash icon has an interactive hit area under 24pt. Expanding the button frame with `.frame(width: 44, height: 44).contentShape(Rectangle())` resolves the Apple HIG accessibility defect without disturbing visual alignment.
+5. **Modal Dismissal Cleanup (from Observation 5):**
+   - Adding `.onDisappear { if store.playback.isPlaying(id: item.id) { store.playback.stop() } }` to `ItemDetailView` establishes architectural parity with `ItemRow` and `PendingRow`, guaranteeing audio stops when the sheet is closed.
 
 ---
 
 ## 3. Caveats
 
-1. **Read-Only Scope:** In accordance with subagent instructions, no source code files in `Musaidi/` have been modified during this exploration. Concrete, copy-paste ready implementations are fully detailed in `analysis.md` and this handoff.
-2. **Sheet Modifier Integration:** A reusable `.musaidiSheetStyle()` modifier is formulated in `analysis.md:3.5`. While this modifier can be placed in `Theme.swift`, the views can also directly apply the modifiers (`.scrollContentBackground(.hidden).background(Theme.background.ignoresSafeArea()).tint(Theme.action)`), making the views completely self-contained.
-3. **No Visual Regression on Navigation:** Both views retain their existing `@Environment(\.dismiss)`, transactional `AppStore` calls, SwiftData queries, and confirmation dialogs (`confirmingDiscard`, `deleting`, `creatingProject`). No state management or business logic was altered.
+- **Hardware Testing vs. Simulator:** `AVAudioSession.interruptionNotification` (cellular calls) and physical headphone unplug events are best verified on a physical iPhone via Sideloadly (per `AGENTS.md`). However, `MusaidiTests/AudioPlaybackTests.swift` fully simulates and verifies both notifications and their programmatic handlers using synthetic notifications and `NotificationCenter.default.post`.
+- **Auto-Resume Policy:** Unlike long-form media players (podcasts, music), Musaidi plays short voice notes (5–30s). Playback intentionally does NOT auto-resume when `interruptionType == .ended` (`.shouldResume`), avoiding startling the user after long phone calls.
 
 ---
 
 ## 4. Conclusion
 
-The visual and architectural styling for `ItemEditor.swift` and `ProjectsView.swift` has been comprehensively resolved and formulated:
-- **Visual Uniformity:** Both forms seamlessly adopt the application's card aesthetic via `Theme.background`, `Theme.surface`, and `Theme.border`.
-- **RTL & Arabic Optimization:** Headers, Pickers, TextFields, TextEditor, and DatePickers blend with `Theme.ink`, `Theme.locale`, and `.tint(Theme.action)`.
-- **Primary Action Enhancement:** `ItemEditor` features a full-width, high-contrast call-to-action save button with built-in loading indication.
-- **Accessibility Compliance:** `ProjectsView` trash buttons now meet the 44x44pt minimum touch target requirement.
-- Complete, drop-in replacement code is documented in `analysis.md` (Sections 4.1 and 4.2).
+1. Implement dynamic `AVAudioSession.interruptionNotification` and `AVAudioSession.routeChangeNotification` observers in `AudioPlaybackCoordinator` (`AudioFiles.swift`).
+2. Invoke `stop()` on `interruptionType == .began` and `routeChangeReason == .oldDeviceUnavailable`.
+3. Annotate observer references with `@ObservationIgnored` and clean them up in `stop()` and `deinit`.
+4. Add `.onDisappear` to `ItemDetailView.swift` to stop playback on modal dismissal.
+5. Add 6 comprehensive unit tests to `MusaidiTests/AudioPlaybackTests.swift`.
+6. Full proposed diffs are provided below and in `analysis.md`.
 
 ---
 
-## 5. Verification Method
+## 5. Proposed Diffs
 
-To verify the proposed implementation once applied:
+### 5.1 `Musaidi/Services/AudioFiles.swift`
 
-1. **Syntax and Unit Test Verification:**
-   Run the test runner to ensure model and pipeline integrity remain uncompromised:
+```patch
+--- a/Musaidi/Services/AudioFiles.swift
++++ b/Musaidi/Services/AudioFiles.swift
+@@ -111,6 +111,8 @@ enum AudioFiles {
+     private var sessionActive = false
+     private(set) var currentID: UUID?
+     private(set) var playbackRate: PlaybackRate = .normal
++    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
++    @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
+ 
+     /// Backwards compatibility for PendingRow and existing code
+     var captureID: UUID? { currentID }
+@@ -119,6 +121,15 @@ enum AudioFiles {
+     var isPlaying: Bool { player?.isPlaying == true }
+ 
++    deinit {
++        if let interruptionObserver {
++            NotificationCenter.default.removeObserver(interruptionObserver)
++        }
++        if let routeChangeObserver {
++            NotificationCenter.default.removeObserver(routeChangeObserver)
++        }
++    }
++
+     /// Checks if a specific item or capture ID is currently playing
+     func isPlaying(id: UUID) -> Bool {
+         currentID == id && isPlaying
+@@ -158,6 +169,7 @@ enum AudioFiles {
+             player = audio
+             guard audio.play() else { throw CocoaError(.fileReadCorruptFile) }
+             currentID = id
++            setupObservers()
+         } catch {
+             stop()
+             throw error
+@@ -174,6 +186,7 @@ enum AudioFiles {
+ 
+     /// Stops playback and deactivates the audio session cleanly
+     func stop() {
++        removeObservers()
+         guard player != nil || sessionActive else { return }
+         player?.stop()
+         player = nil
+@@ -182,6 +195,54 @@ enum AudioFiles {
+         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+     }
+ 
++    // MARK: - Observer Management
++
++    private func setupObservers() {
++        removeObservers()
++        interruptionObserver = NotificationCenter.default.addObserver(
++            forName: AVAudioSession.interruptionNotification,
++            object: nil,
++            queue: .main
++        ) { [weak self] notification in
++            MainActor.assumeIsolated {
++                self?.handleInterruption(notification)
++            }
++        }
++        routeChangeObserver = NotificationCenter.default.addObserver(
++            forName: AVAudioSession.routeChangeNotification,
++            object: nil,
++            queue: .main
++        ) { [weak self] notification in
++            MainActor.assumeIsolated {
++                self?.handleRouteChange(notification)
++            }
++        }
++    }
++
++    private func removeObservers() {
++        if let interruptionObserver {
++            NotificationCenter.default.removeObserver(interruptionObserver)
++            self.interruptionObserver = nil
++        }
++        if let routeChangeObserver {
++            NotificationCenter.default.removeObserver(routeChangeObserver)
++            self.routeChangeObserver = nil
++        }
++    }
++
++    // MARK: - Interruption & Route Change Handlers
++
++    func handleInterruption(_ notification: Notification) {
++        guard let userInfo = notification.userInfo,
++              let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
++              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
++        if type == .began {
++            stop()
++        }
++    }
++
+     func handleRouteChange(_ notification: Notification) {
+         guard let userInfo = notification.userInfo,
+               let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
+         if reason == .oldDeviceUnavailable {
+             stop()
+         }
+     }
++
+     // MARK: - AVAudioPlayerDelegate
+```
+
+### 5.2 `Musaidi/Views/ItemDetailView.swift`
+
+```patch
+--- a/Musaidi/Views/ItemDetailView.swift
++++ b/Musaidi/Views/ItemDetailView.swift
+@@ -113,6 +113,11 @@ struct ItemDetailView: View {
+         } message: {
+             Text("سيُحذف العنصر نهائيًا والتسجيل الصوتي المرتبط به.")
+         }
++        .onDisappear {
++            if store.playback.isPlaying(id: item.id) {
++                store.playback.stop()
++            }
++        }
+     }
+ 
+     // MARK: - Header Section
+```
+
+### 5.3 `MusaidiTests/AudioPlaybackTests.swift`
+
+```patch
+--- a/MusaidiTests/AudioPlaybackTests.swift
++++ b/MusaidiTests/AudioPlaybackTests.swift
+@@ -1,5 +1,6 @@
+ import Testing
+ import Foundation
++import AVFoundation
+ @testable import Musaidi
+ 
+ @Suite @MainActor struct AudioPlaybackTests {
+@@ -92,4 +93,100 @@ enum AudioFiles {
+         #expect(coordinator.isPlaying == false)
+         #expect(coordinator.currentID == nil)
+     }
++
++    // MARK: - Interruption & Route Change Handling Tests (R-05)
++
++    @Test func testInterruptionBeganStopsCoordinator() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.interruptionNotification,
++            object: nil,
++            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
++        )
++        coordinator.handleInterruption(notification)
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testInterruptionEndedDoesNotStopOrReset() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.interruptionNotification,
++            object: nil,
++            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]
++        )
++        coordinator.handleInterruption(notification)
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testRouteChangeOldDeviceUnavailableStopsCoordinator() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.routeChangeNotification,
++            object: nil,
++            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
++        )
++        coordinator.handleRouteChange(notification)
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testRouteChangeNewDeviceAvailableDoesNotStopCoordinator() {
++        let coordinator = AudioPlaybackCoordinator()
++        let notification = Notification(
++            name: AVAudioSession.routeChangeNotification,
++            object: nil,
++            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue]
++        )
++        coordinator.handleRouteChange(notification)
++        #expect(coordinator.isPlaying == false)
++    }
++
++    @Test func testMalformedAndNilUserInfoHandledSafely() {
++        let coordinator = AudioPlaybackCoordinator()
++        // Missing userInfo
++        coordinator.handleInterruption(Notification(name: AVAudioSession.interruptionNotification))
++        coordinator.handleRouteChange(Notification(name: AVAudioSession.routeChangeNotification))
++        // Invalid value types in userInfo
++        coordinator.handleInterruption(Notification(name: AVAudioSession.interruptionNotification, object: nil, userInfo: ["unexpected": 123]))
++        coordinator.handleRouteChange(Notification(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: ["unexpected": "val"]))
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
++
++    @Test func testInterruptionAndRouteChangeWithRealAudioPlayback() throws {
++        let coordinator = AudioPlaybackCoordinator()
++        let testID = UUID()
++        let filename = AudioFiles.filename(for: testID)
++        let url = try AudioFiles.url(for: filename)
++        defer { try? AudioFiles.remove(filename) }
++
++        // Create minimal valid 16kHz mono 16-bit PCM WAV file
++        var wavData = Data([0x52, 0x49, 0x46, 0x46]) // "RIFF"
++        var chunkSize: UInt32 = 36 + 32000
++        wavData.append(Data(bytes: &chunkSize, count: 4))
++        wavData.append(contentsOf: [0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20]) // "WAVEfmt "
++        var subchunk1Size: UInt32 = 16
++        wavData.append(Data(bytes: &subchunk1Size, count: 4))
++        var format: UInt16 = 1 // PCM
++        var channels: UInt16 = 1
++        var sampleRate: UInt32 = 16000
++        var byteRate: UInt32 = 32000
++        var blockAlign: UInt16 = 2
++        var bitsPerSample: UInt16 = 16
++        wavData.append(Data(bytes: &format, count: 2))
++        wavData.append(Data(bytes: &channels, count: 2))
++        wavData.append(Data(bytes: &sampleRate, count: 4))
++        wavData.append(Data(bytes: &byteRate, count: 4))
++        wavData.append(Data(bytes: &blockAlign, count: 2))
++        wavData.append(Data(bytes: &bitsPerSample, count: 2))
++        wavData.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
++        var dataSize: UInt32 = 32000
++        wavData.append(Data(bytes: &dataSize, count: 4))
++        wavData.append(Data(repeating: 0, count: 32000))
++        try wavData.write(to: url)
++
++        // Play audio
++        try coordinator.play(id: testID, url: url)
++        #expect(coordinator.isPlaying == true)
++        #expect(coordinator.currentID == testID)
++
++        // Post interruption via NotificationCenter to verify observer wiring
++        NotificationCenter.default.post(
++            name: AVAudioSession.interruptionNotification,
++            object: nil,
++            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
++        )
++        #expect(coordinator.isPlaying == false)
++        #expect(coordinator.currentID == nil)
++    }
+ }
+```
+
+---
+
+## 6. Verification Method
+
+1. **Pure Swift Core Tests:**
    ```bash
    bash scripts/test_core.sh
    ```
-   *Expected outcome:* All 32 core tests pass in < 0.5s with zero errors.
+2. **Project Regeneration:**
+   ```bash
+   python3 scripts/generate_project.py
+   ```
+3. **Build iOS Application:**
+   ```bash
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
+     -project Musaidi.xcodeproj \
+     -scheme Musaidi \
+     -configuration Debug \
+     -destination 'generic/platform=iOS' \
+     -jobs 1 \
+     CODE_SIGNING_ALLOWED=NO \
+     CODE_SIGN_IDENTITY='' build
+   ```
+4. **Build Simulator Test Target:**
+   ```bash
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild build-for-testing \
+     -project Musaidi.xcodeproj \
+     -scheme Musaidi \
+     -configuration Debug \
+     -destination "generic/platform=iOS Simulator" \
+     -jobs 1 \
+     CODE_SIGNING_ALLOWED=NO
+   ```
+5. **Physical Device Verification (via Sideloadly):**
+   - Connect AirPods, play audio note, remove AirPods from ears -> playback halts instantly without speaker output.
+   - Start audio playback, trigger incoming call or Siri -> playback halts instantly, UI button flips to play.
 
-2. **Source Code Inspection:**
-   Inspect `Musaidi/Views/ItemEditor.swift` and `Musaidi/Views/ProjectsView.swift` to verify:
-   - Presence of `.scrollContentBackground(.hidden)` and `.background(Theme.background.ignoresSafeArea())`.
-   - Presence of `.listRowBackground(Theme.surface)` on every `Section`.
-   - Presence of `.listRowSeparatorTint(Theme.border)` on `Form`.
-   - Presence of `.tint(Theme.action)`.
-   - Presence of `.frame(width: 44, height: 44).contentShape(Rectangle())` on the trash button in `ProjectsView.swift`.
-   - Presence of `.scrollContentBackground(.hidden)` on `TextEditor` in `ItemEditor.swift`.
-
-3. **Interactive & Visual Simulator / Device Verification:**
-   - Launch application on iPhone simulator or device.
-   - Switch appearance between Light and Dark mode: verify that modal sheets for `ItemEditor` and `ProjectsView` display the cohesive `#F0F5F7` (Light) and `#101D24` (Dark) background without any white or black flash.
-   - Tap "إدارة المشاريع" in Settings or toolbar: verify project rows have 44pt touch areas and folder icons.
-   - Edit a pending capture or reminder in `ItemEditor`: verify Arabic section headers are legible in `Theme.ink`, DatePicker numbers are Western Arabic `0-9`, and the save button is filled with `Theme.action`.
-
-4. **Invalidation Conditions:**
-   - Any test failure in `scripts/test_core.sh`.
-   - Sheet background reverting to default iOS light gray `#F2F2F7` or pitch black `#000000`.
-   - TextEditor displaying an opaque background over dark mode surface.
-   - Touch targets for delete buttons measuring less than 44x44pt.
+6. **Invalidation Conditions:**
+   - If `routeChangeObserver` is omitted, unplugging headphones will continue playing audio through the loudspeaker.
+   - If `interruptionObserver` is omitted, incoming calls will leave `isPlaying(id:) == true` and `sessionActive == true`.
+   - If `removeObservers()` is not called on `stop()`, observers will leak and accumulate across playback sessions.

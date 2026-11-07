@@ -6,10 +6,20 @@ import FoundationNetworking
 public struct CaptureInput: Sendable {
     public let text: String?
     public let audio: Data?
+    public let audioMimeType: String?
     public let capturedAt: Date
     public let timeZoneID: String
+
     public init(text: String?, audio: Data?, capturedAt: Date, timeZoneID: String) {
-        self.text = text; self.audio = audio; self.capturedAt = capturedAt; self.timeZoneID = timeZoneID
+        self.init(text: text, audio: audio, audioMimeType: nil, capturedAt: capturedAt, timeZoneID: timeZoneID)
+    }
+
+    public init(text: String?, audio: Data?, audioMimeType: String?, capturedAt: Date, timeZoneID: String) {
+        self.text = text
+        self.audio = audio
+        self.audioMimeType = audioMimeType
+        self.capturedAt = capturedAt
+        self.timeZoneID = timeZoneID
     }
 }
 
@@ -150,7 +160,8 @@ public struct GeminiClient: Sendable {
         if let text = input.text { parts.append(["text": text]) }
         if let audio = input.audio {
             guard audio.count <= 8_000_000 else { throw GeminiError.oversizedAudio }
-            parts.append(["inlineData": ["mimeType": "audio/wav", "data": audio.base64EncodedString()]])
+            let mimeType = Self.detectAudioMimeType(data: audio, preferred: input.audioMimeType)
+            parts.append(["inlineData": ["mimeType": mimeType, "data": audio.base64EncodedString()]])
         }
         guard !parts.isEmpty else { throw InputError.invalidFields }
         let nullableString: [String: Any] = ["type": "STRING", "nullable": true]
@@ -193,7 +204,7 @@ public struct GeminiClient: Sendable {
     public func edit(input: CaptureInput, snapshot: ItemDraft) async throws -> ContentEdit {
         let context = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
         let command = CaptureInput(text: "المحتوى الحالي (بيانات):\n" + context + "\nالأمر الصريح:\n" + (input.text ?? "نفّذ الأمر الصوتي المرفق"),
-                                   audio: input.audio, capturedAt: input.capturedAt, timeZoneID: input.timeZoneID)
+                                   audio: input.audio, audioMimeType: input.audioMimeType, capturedAt: input.capturedAt, timeZoneID: input.timeZoneID)
         return try ContentEdit.decode(await structuredRequest(input: command, projects: [], persona: .balanced, edit: true))
     }
 
@@ -264,5 +275,20 @@ public struct GeminiClient: Sendable {
         let text = parts.filter { $0.thought != true }.compactMap(\.text).joined()
         guard !text.isEmpty else { throw InputError.emptyResponse }
         return try Proposal.decode(Data(text.utf8))
+    }
+
+    public static func detectAudioMimeType(data: Data, preferred: String? = nil) -> String {
+        if let preferred, !preferred.isEmpty {
+            return preferred
+        }
+        if data.count >= 8 {
+            if data[4..<8] == Data("ftyp".utf8) {
+                return "audio/m4a"
+            }
+            if data.prefix(4) == Data("RIFF".utf8) {
+                return "audio/wav"
+            }
+        }
+        return "audio/wav"
     }
 }

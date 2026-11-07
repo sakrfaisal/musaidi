@@ -350,6 +350,93 @@ import MusaidiCore
         store.deleteCapture(id: second.id)
         #expect(!FileManager.default.fileExists(atPath: try AudioFiles.url(for: filename).path))
     }
+
+    // MARK: - Background Task Protection Tests (R-07)
+
+    final class MockBackgroundTaskManager: BackgroundTaskManaging, @unchecked Sendable {
+        var beginCallCount = 0
+        var endCallCount = 0
+        var taskNames: [String?] = []
+        var expirationHandler: (@Sendable () -> Void)?
+        var activeIdentifiers = Set<UIBackgroundTaskIdentifier>()
+
+        func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier {
+            beginCallCount += 1
+            taskNames.append(name)
+            self.expirationHandler = expirationHandler
+            let id = UIBackgroundTaskIdentifier(rawValue: 1000 + beginCallCount)
+            activeIdentifiers.insert(id)
+            return id
+        }
+
+        func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+            endCallCount += 1
+            activeIdentifiers.remove(identifier)
+        }
+
+        func triggerExpiration() {
+            expirationHandler?()
+        }
+    }
+
+    @Test func backgroundTaskLifecycleWrapsProcessQueue() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let mockTaskMgr = MockBackgroundTaskManager()
+        var proposalCalls = 0
+        let store = AppStore(
+            container: container,
+            notifications: PersistenceTests.Notifications(),
+            connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+            proposalProvider: { input, _, _, _ in
+                proposalCalls += 1
+                return Proposal(transcript: input.text ?? "", type: .note, title: input.text ?? "", project: nil, due: nil, confidence: 1, question: nil)
+            },
+            backgroundTaskManager: mockTaskMgr
+        )
+        await store.activate()
+        #expect(store.submit(text: "ملاحظة تحت حماية المعالجة الخلفية"))
+        await store.processQueue()
+
+        #expect(proposalCalls == 1)
+        #expect(mockTaskMgr.beginCallCount >= 1)
+        #expect(mockTaskMgr.endCallCount == mockTaskMgr.beginCallCount)
+        #expect(mockTaskMgr.taskNames.contains("Musaidi.ProcessQueue"))
+        #expect(mockTaskMgr.activeIdentifiers.isEmpty)
+    }
+
+    @Test func backgroundTaskExpirationBreaksQueueLoop() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let mockTaskMgr = MockBackgroundTaskManager()
+        var proposalCalls = 0
+        let store = AppStore(
+            container: container,
+            notifications: PersistenceTests.Notifications(),
+            connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+            proposalProvider: { input, _, _, _ in
+                proposalCalls += 1
+                // On first proposal, trigger expiration so subsequent queued item is broken out of loop
+                mockTaskMgr.triggerExpiration()
+                return Proposal(transcript: input.text ?? "", type: .note, title: input.text ?? "", project: nil, due: nil, confidence: 1, question: nil)
+            },
+            backgroundTaskManager: mockTaskMgr
+        )
+        await store.activate()
+        #expect(store.submit(text: "الملاحظة الأولى"))
+        #expect(store.submit(text: "الملاحظة الثانية"))
+
+        await store.processQueue()
+
+        // Only first item should be processed; second item stays queued due to expiration breaking the loop
+        #expect(proposalCalls == 1)
+        let captures = try store.captures()
+        #expect(captures.contains { $0.state == CaptureState.queued })
+        #expect(mockTaskMgr.endCallCount == mockTaskMgr.beginCallCount)
+        #expect(mockTaskMgr.activeIdentifiers.isEmpty)
+    }
 }
 
 

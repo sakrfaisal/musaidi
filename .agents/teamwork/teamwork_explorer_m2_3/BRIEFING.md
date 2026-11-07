@@ -1,49 +1,51 @@
-# BRIEFING — 2026-11-01T13:14:15Z
+# BRIEFING — 2026-11-07T21:35:00Z
 
 ## Mission
-Explore Universal Accessibility & Touch Target Expansions for Milestone 2: Design System Polish & Universal Accessibility.
+Investigate R-07 (Background task protection for proposal processing and queue drain in AppStore.swift) for Milestone 2. Produce detailed architectural and code analysis with exact proposed diffs and unit tests.
 
 ## 🔒 My Identity
 - Archetype: explorer
 - Roles: investigator, synthesizer
 - Working directory: /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_3
-- Original parent: a40d8e0d-3976-4a9f-b9ca-b5736c81d927
-- Milestone: Milestone 2: Design System Polish & Universal Accessibility
+- Original parent: 26e65371-ee5a-4e2a-9ded-0cc6d8ea7d67
+- Milestone: Milestone 2: Audio, Playback & Lifecycle
 
 ## 🔒 Key Constraints
-- Read-only investigation — do NOT implement / modify source files
+- Read-only investigation — do NOT implement or modify application source code
 - Write coordination/state files only to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_3/
-- Provide concrete, copy-paste ready Swift code snippets in analysis.md and handoff.md
+- Provide concrete, copy-paste ready Swift code snippets and exact diffs in handoff.md
+- Decouple background task management from UIKit / UIApplication.shared for seamless headless/XCTest testing
 
 ## Current Parent
-- Conversation ID: a40d8e0d-3976-4a9f-b9ca-b5736c81d927
-- Updated: 2026-11-01T13:14:15Z
+- Conversation ID: 26e65371-ee5a-4e2a-9ded-0cc6d8ea7d67
+- Updated: 2026-11-07T21:35:00Z
 
 ## Investigation State
 - **Explored paths**:
-  - `Musaidi/Views/Theme.swift` (ItemSummary, musaidiCard, View extensions)
-  - `Musaidi/Views/SettingsView.swift` (Appearance rows, minHeight: 32)
-  - `Musaidi/Views/ItemRow.swift` (Trash icon button, action layout)
-  - `Musaidi/Views/PendingRow.swift` (Trash icon button, action layout)
-  - `Musaidi/Views/ProjectsView.swift` (Project row trash button)
-  - `Musaidi/Views/HomeView.swift` (Hero record button, minHeight: 180, Dynamic Type)
-  - `Musaidi/Views/ItemEditor.swift`, `RemindersView.swift`, `LibraryView.swift`, `RootView.swift`
+  - `Musaidi/Services/AppStore.swift:104-125, 226-297, 480-509, 570-593` (`suspend`, `activate`, `processQueue`, `finishRecording`, `answerReview`, `processContentEdit`)
+  - `Musaidi/Views/RootView.swift:32-36` (`scenePhase` observation and `.background` trigger)
+  - `Musaidi/App/MusaidiApp.swift` (App entry point)
+  - `MusaidiTests/PersistenceTests.swift:41-63` (`backgroundQueueWaitsForActivation`)
+  - `.agents/teamwork/teamwork_explorer_srv_1/analysis.md` (prior exploration)
 - **Key findings**:
-  - `SettingsView.swift:24`: `minHeight: 32` violates 44pt HIG; fixed by expanding to 44.
-  - Trash buttons in `ItemRow.swift:30`, `PendingRow.swift:58`, and `ProjectsView.swift:31`: borderless icon-only buttons have ~16-18pt hit targets; fixed via `.musaidiTouchTarget(minSize: 44)` with `.contentShape(Rectangle())`.
-  - `Theme.swift`: Created reusable `.musaidiTouchTarget(minSize: 44)` modifier.
-  - `ItemSummary`: fixed 42x42 frame clips at AX5; solved using `@ScaledMetric`, `AnyLayout` switching to `VStackLayout` under accessibility sizes, and unified metadata text.
-  - `HomeView`: hero record button lacks internal vertical padding; solved with `.padding(.vertical, 24).padding(.horizontal, 16)`.
+  - `AppStore.swift:107-112`: `suspend()` sets `isForeground = false` without obtaining or verifying an active `UIBackgroundTaskIdentifier`.
+  - In `processQueue()`, line 243 (`guard isForeground`) and line 255 (`while isForeground && ...`) terminate or prevent processing when the app is in the background, even if a voice recording just finished.
+  - In-flight network requests to Gemini are suspended within ~2-3 seconds by iOS if no background task assertion is active, causing broken TCP connections, lost completions, or orphaned `.processing` state on memory jetsam.
+  - Expiration handler must execute synchronously on `@MainActor` to call `endBackgroundTask` before returning, avoiding watchdog `0x8badf00d` termination while resetting `.processing` captures back to `.queued`.
+  - `UIApplication.shared` is tightly coupled and unavailable in headless tests or extensions; solved via `BackgroundTaskManaging` protocol with `ApplicationBackgroundTaskManager` (production) and `MockBackgroundTaskManager` (tests).
 - **Unexplored areas**: None (task scope fully investigated).
 
 ## Key Decisions Made
-- Designed `.musaidiTouchTarget(minSize: 44)` to bundle `.contentShape(Rectangle())` ensuring hit-testing is responsive across the full bounding region.
-- Designed `ItemSummary` layout to dynamically switch to `VStackLayout` under `dynamicTypeSize.isAccessibilitySize` so large Arabic text retains full card width.
-- Provided copy-paste ready Swift code snippets for all affected files in `analysis.md` and synthesized into `handoff.md`.
+- Designed `BackgroundTaskManaging` protocol with `beginBackgroundTask(named:expirationHandler:)` and `endBackgroundTask(_:)`.
+- Injected `BackgroundTaskManaging` into `AppStore.init(...)` with default `ApplicationBackgroundTaskManager.shared`.
+- Wrapped `processQueue()` in `beginBackgroundTask()` / `defer { endBackgroundTask() }`.
+- Updated `suspend()` to invoke `beginBackgroundTask()` if active work (`isProcessing || isFinishingRecording || isAssisting || isSaving`) is underway.
+- Updated `processQueue()` entry guard and while-condition to check `(isForeground || activeBackgroundTaskID != .invalid)`.
+- Designed robust synchronous `handleBackgroundTaskExpiration()` that cancels in-flight tasks and safely rolls `.processing` captures back to `.queued`.
+- Maintained 100% backwards compatibility with `backgroundQueueWaitsForActivation` in `PersistenceTests.swift`.
 
 ## Artifact Index
 - DISPATCH.md — Task dispatch record
 - BRIEFING.md — Persistent context & state
 - progress.md — Liveness heartbeat & progress log
-- analysis.md — Detailed exploration & code snippets
-- handoff.md — 5-component handoff report
+- handoff.md — 5-component handoff report with exact diffs

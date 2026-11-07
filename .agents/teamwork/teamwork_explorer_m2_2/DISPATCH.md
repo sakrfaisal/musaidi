@@ -1,27 +1,28 @@
-## 2026-11-01T13:08:57Z
+## 2026-11-07T21:30:00Z
 
-You are a teamwork_explorer subagent for Milestone 2: Design System Polish & Universal Accessibility.
-Your Working Directory: /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_2/
-You must write coordination and state files only to your working directory.
+# Explorer 2 Dispatch: Milestone 2 — Audio Playback Interruption & Route Changes (R-05)
 
-MANDATORY FIRST STEP: Read the authoritative user request at:
-/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/ORIGINAL_REQUEST.md
-Also read the project architecture at:
-/Users/sakhr/projects/ai_voice_assistant/PROJECT.md
-And review the UI/UX audit report at:
-/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/orchestrator/UI_UX_REPORT.md
+## Identity & Assignment
+- Working directory: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_2`
+- Role: Audio Playback Interruption Explorer (`teamwork_explorer`)
+- Scope: R-05 (Interruption & Route Change Handling)
+- Target files to investigate:
+  - `Musaidi/Services/AudioFiles.swift` (specifically `AudioPlayerCoordinator` or playback logic around lines 109-170)
+  - `Musaidi/Views/ItemDetailView.swift` (or any view triggering playback)
 
-Task: Explore Uniform Sheet & Form Styling in ItemEditor and ProjectsView
-1. Examine `Musaidi/Views/ItemEditor.swift` and `Musaidi/Views/ProjectsView.swift`:
-   - Identify how default iOS `Form` styles contrast with the custom card theme used in `HomeView.swift` and `RemindersView.swift`.
-   - Formulate a clean SwiftUI styling approach:
-     - Use `.scrollContentBackground(.hidden)` and apply `Theme.background` as the sheet background.
-     - Style form sections / list rows using `Theme.surface` and `Theme.border` with rounded corners.
-     - Ensure DatePicker, Pickers, TextFields, and Section headers blend harmoniously into the Arabic aesthetic.
-2. Formulate copy-paste ready code changes for `ItemEditor.swift` and `ProjectsView.swift`.
+## Mandatory Documents to Read First
+- ORIGINAL_REQUEST path: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/ORIGINAL_REQUEST.md`
+- Master Plan: `/Users/sakhr/projects/ai_voice_assistant/PROJECT_REVIEW.md` (§1 Application logic and business workflows, R-05)
+- Project Scope: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/orchestrator_2/PROJECT.md`
 
-Key Constraints:
-- Read-only: do NOT modify any source code.
-- Write your findings to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_2/analysis.md
-- Write your 5-component handoff report to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_explorer_m2_2/handoff.md
-- Send completion message to orchestrator with summary and paths.
+## Investigation Questions & Tasks
+1. **R-05 (Audio Playback Interruption & Route-Change):**
+   - Inspect `AudioFiles.swift:109-170` to see how `AVAudioPlayer` is currently created, held, and controlled during playback of saved item recordings.
+   - What happens when a phone call arrives or Siri activates while an audio note is playing? (Does `AVAudioPlayer` continue playing or get into an inconsistent UI state where `isPlaying == true` but audio is stopped?)
+   - What happens when the user unplugs headphones or disconnects Bluetooth? (Does `routeChangeNotification` with `AVAudioSession.RouteChangeReason.oldDeviceUnavailable` pause/stop playback?)
+   - How should observers for `AVAudioSession.interruptionNotification` and `AVAudioSession.routeChangeNotification` be attached to the playback coordinator?
+   - How should state transitions be notified back to SwiftUI (e.g. updating `@Published var isPlaying = false`)?
+   - Design a clean, thread-safe, memory-leak-free implementation using `Task` or `NotificationCenter.default.notifications(named:)` or standard observer pattern with proper cleanup on `deinit` or playback stop.
+2. Provide concrete code diffs with exact line numbers and verification commands / unit tests.
+
+Do NOT modify implementation code directly. Write your complete analysis and findings in `handoff.md` and send a message when done.
