@@ -1,0 +1,133 @@
+import AVFoundation
+import Observation
+
+// MARK: - Audio Meter Normalizer
+
+public enum AudioMeterNormalizer {
+    public static let minDecibels: Float = -50.0
+    public static let maxDecibels: Float = 0.0
+    public static let attackAlpha: Float = 0.50
+    public static let decayAlpha: Float = 0.15
+    public static let silenceFloor: Float = 0.005
+
+    public static func normalize(power: Float, previous: Float) -> Float {
+        guard !power.isNaN && !power.isInfinite else { return 0.0 }
+        let clamped = max(minDecibels, min(maxDecibels, power))
+        let target = (clamped - minDecibels) / (maxDecibels - minDecibels)
+        let alpha = target > previous ? attackAlpha : decayAlpha
+        var level = (previous * (1.0 - alpha)) + (target * alpha)
+        if level < silenceFloor {
+            level = 0.0
+        }
+        return min(1.0, max(0.0, level))
+    }
+}
+
+// MARK: - Audio Recorder Service
+
+@MainActor @Observable final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
+    private var recorder: AVAudioRecorder?
+    private var interruptionObserver: NSObjectProtocol?
+    private(set) var isRecording = false
+    private(set) var elapsed: TimeInterval = 0
+    private(set) var audioLevel: Float = 0.0
+    private var timer: Timer?
+    private var didWarnApproachingLimit = false
+    var onFinish: ((Bool) -> Void)?
+
+    func permission() async -> Bool { await AVAudioApplication.requestRecordPermission() }
+
+    func start(url: URL) throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .default)
+        try session.setActive(true)
+        do {
+            let audio = try AVAudioRecorder(url: url, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+            ])
+            audio.delegate = self
+            audio.isMeteringEnabled = true
+            guard audio.prepareToRecord(), audio.record(forDuration: 120) else { throw CocoaError(.fileWriteUnknown) }
+            recorder = audio
+            isRecording = true
+            elapsed = 0
+            audioLevel = 0.0
+            didWarnApproachingLimit = false
+
+            let tickTimer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.tickMetering()
+                }
+            }
+            RunLoop.main.add(tickTimer, forMode: .common)
+            self.timer = tickTimer
+
+            interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                Task { @MainActor in self?.stop() }
+            }
+        } catch {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            throw error
+        }
+    }
+
+    private func tickMetering() {
+        guard isRecording, let recorder else { return }
+        recorder.updateMeters()
+        let current = recorder.currentTime
+        elapsed = current
+        let rawPower = recorder.averagePower(forChannel: 0)
+        audioLevel = AudioMeterNormalizer.normalize(power: rawPower, previous: audioLevel)
+
+        if current >= 110.0 && !didWarnApproachingLimit {
+            didWarnApproachingLimit = true
+            Haptics.playApproachingLimitWarning()
+            VoiceOverAnnouncement.approachingLimit()
+        }
+    }
+
+    func stop() {
+        guard isRecording else { return }
+        // stop() closes the file; also finish explicitly for interruptions, which omit the delegate callback.
+        recorder?.stop()
+        finish(success: true)
+    }
+
+    private func finish(success: Bool) {
+        guard isRecording else { return }
+        isRecording = false
+        timer?.invalidate()
+        timer = nil
+        audioLevel = 0.0
+        recorder = nil
+        didWarnApproachingLimit = false
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        interruptionObserver = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if success {
+            Haptics.playRecordStop()
+        } else {
+            Haptics.playWarning()
+        }
+        onFinish?(success)
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, self.recorder === recorder else { return }
+            finish(success: flag)
+        }
+    }
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        Task { @MainActor [weak self] in
+            guard let self, self.recorder === recorder else { return }
+            finish(success: false)
+        }
+    }
+}

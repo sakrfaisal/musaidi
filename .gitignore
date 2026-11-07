@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+build/
+*.ipa
+*.xcuserstate
+xcuserdata/
+__pycache__/
+# This personal file contains your API key. Keep it local.
+Musaidi/App/Config.swift
+/main

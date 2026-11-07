@@ -1,0 +1,153 @@
+import SwiftUI
+import UIKit
+import MusaidiCore
+
+struct SettingsView: View {
+    @AppStorage("appAppearance") private var appearance = AppAppearance.system.rawValue
+    @AppStorage(AssistantPersona.storageKey) private var personaRaw = AssistantPersona.default.rawValue
+    @Environment(AppStore.self) private var store
+    @State private var showingProjects = false
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(AppAppearance.allCases) { option in
+                    Button {
+                        appearance = option.rawValue
+                    } label: {
+                        HStack(spacing: 12) {
+                            Label(option.title, systemImage: option.symbol)
+                                .foregroundStyle(Theme.ink)
+                            Spacer()
+                            if appearance == option.rawValue {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Theme.blue)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(appearance == option.rawValue ? .isSelected : [])
+                }
+            } header: {
+                Text("المظهر")
+            } footer: {
+                Text("يُحفظ اختيارك تلقائيًا. «حسب الجهاز» يتبع مظهر iPhone.")
+            }.listRowBackground(Theme.surface)
+
+            // MARK: - Assistant Persona Section (Feature 14)
+            Section {
+                ForEach(AssistantPersona.allCases) { option in
+                    Button {
+                        if personaRaw != option.rawValue {
+                            personaRaw = option.rawValue
+                            Haptics.playSelection()
+                        }
+                    } label: {
+                        HStack(alignment: .top, spacing: 14) {
+                            Image(systemName: option.symbol)
+                                .font(.title3)
+                                .foregroundStyle(personaRaw == option.rawValue ? Theme.action : Theme.ink)
+                                .frame(width: 28, height: 28)
+                                .padding(.top, 2)
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(option.title)
+                                    .font(.body.weight(personaRaw == option.rawValue ? .semibold : .regular))
+                                    .foregroundStyle(Theme.ink)
+
+                                Text(option.description)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            if personaRaw == option.rawValue {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(Theme.action)
+                                    .padding(.top, 2)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(option.title)، \(option.description)")
+                    .accessibilityAddTraits(personaRaw == option.rawValue ? [.isSelected, .isButton] : [.isButton])
+                }
+            } header: {
+                Text("شخصية وأسلوب المساعد")
+            } footer: {
+                Text("يحدد أسلوب صياغة العناوين وتفريغ التسجيلات عند تحليل المهام والتذكيرات.")
+            }.listRowBackground(Theme.surface)
+
+            Section {
+                LabeledContent("الأرقام", value: "0123456789")
+                LabeledContent("التقويم", value: "ميلادي")
+            } header: {
+                Text("اللغة والتاريخ")
+            } footer: {
+                Text("واجهة عربية، بأرقام 0–9 في التواريخ والأوقات والعدادات.")
+            }.listRowBackground(Theme.surface)
+
+            Section("التنظيم") {
+                Button {
+                    showingProjects = true
+                } label: {
+                    Label("إدارة المشاريع", systemImage: "folder")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(store.isBusy || store.recorder.isRecording)
+            }.listRowBackground(Theme.surface)
+
+            Section {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("فتح إعدادات التطبيق", systemImage: "slider.horizontal.3")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            } header: {
+                Text("الميكروفون والإشعارات")
+            } footer: {
+                Text("يمكنك مراجعة أذونات الميكروفون والإشعارات من إعدادات iPhone.")
+            }.listRowBackground(Theme.surface)
+
+            if #available(iOS 26.0, *) {
+                Section {
+                    NavigationLink {
+                        AlarmProbeView()
+                    } label: {
+                        Label("تجربة المنبّه", systemImage: "alarm")
+                            .frame(minHeight: 44)
+                    }
+                } header: {
+                    Text("ميزة قيد التجربة")
+                } footer: {
+                    Text("اختبر الرنين وغفوة 5 دقائق قبل دمج المنبّهات مع التذكيرات.")
+                }.listRowBackground(Theme.surface)
+            }
+
+            Section("بياناتك") {
+                Label("تُحفظ التسجيلات والعناصر على جهازك.", systemImage: "iphone")
+                Label("يُرسل الصوت أو النص إلى Google Gemini لتحليله، مع وقت التسجيل والمنطقة الزمنية وأسماء المشاريع وأسلوب المساعد المختار.", systemImage: "network")
+            }.font(.subheadline).listRowBackground(Theme.surface)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .listRowSeparatorTint(Theme.border)
+        .tint(Theme.action)
+        .navigationTitle("الإعدادات")
+        .sheet(isPresented: $showingProjects) { ProjectsView() }
+    }
+}
