@@ -196,20 +196,19 @@ import MusaidiCore
         let schema = Schema([Capture.self, SavedItem.self, Project.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        let held = HeldProposal()
 
-        var proposalStarted = false
         let store = AppStore(container: container,
                              notifications: Notifications(),
                              connectivity: Connectivity(monitoring: false, initiallyOnline: true),
-                             proposalProvider: { input, _, progress in
-            proposalStarted = true
-            return Proposal(transcript: "تسجيل صوتي", type: .note, title: "ملاحظة صوتية",
-                            project: nil, due: nil, confidence: 1, question: nil)
+                             proposalProvider: { input, _, _ in
+            await held.propose(input)
         })
         await store.activate()
 
         #expect(!store.isThinking)
         #expect(!store.isFinishingRecording)
+        #expect(!store.isProcessing)
         #expect(store.canAcceptCapture)
 
         // Simulate active recording capture
@@ -236,14 +235,17 @@ import MusaidiCore
         #expect(!store.canAcceptCapture)
         #expect(store.isBusy)
 
-        // Allow cooperative thread pool to process queue
-        try await waitUntil { proposalStarted }
+        // Wait until proposal extraction begins and queue suspends in HeldProposal
+        try await waitUntil { held.active == 1 }
+        defer { held.release() }
         #expect(store.isThinking)
         #expect(!store.isFinishingRecording)
         #expect(store.isProcessing)
 
-        // Allow queue to drain
+        // Release the held proposal and allow queue to drain
+        held.release()
         try await waitUntil { !store.isThinking }
+
         #expect(!store.isProcessing)
         #expect(!store.isFinishingRecording)
         #expect(store.canAcceptCapture)

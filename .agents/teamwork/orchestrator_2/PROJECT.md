@@ -33,8 +33,8 @@
 ## Milestones
 | # | Name | Scope | Dependencies | Status |
 |---|------|-------|-------------|--------|
-| M0 | Git Branch Setup | Git init/check, commit baseline, checkout `feature/musaidi-roadmap-improvements` | none | PLANNED |
-| M1 | UI/UX & Sensory Wins | R-01 (Chevron), R-02 (ReduceMotion), R-03 (Hero Thinking), R-18 (Offline Banner), R-21 (Earcons) | M0 | PLANNED |
+| M0 | Git Branch Setup | Git init/check, commit baseline, checkout `feature/musaidi-roadmap-improvements` | none | DONE |
+| M1 | UI/UX & Sensory Wins | R-01 (Chevron), R-02 (ReduceMotion), R-03 (Hero Thinking), R-18 (Offline Banner), R-21 (Earcons) | M0 | IN_PROGRESS (Remediation It3 Pending) |
 | M2 | Audio, Playback & Lifecycle | R-04 (Bluetooth Mic), R-05 (Interruption), R-07 (Background Task), R-14 (AAC/M4A) | M0 | PLANNED |
 | M3 | Core Domain & Packaging | R-11 (`extractStructuredNotes` in Core), R-12 (Decouple Theme), R-22 (Test Harmonization) | M0 | PLANNED |
 | M4 | Persistence & Data Resilience | R-06 (SavedItem Audio), R-15 (Interactive Notifications), R-16 (Checklist Reconciliation) | M2, M3 | PLANNED |
