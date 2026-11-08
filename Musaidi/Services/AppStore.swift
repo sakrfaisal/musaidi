@@ -82,6 +82,7 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     var errorMessage: String? { didSet { errorOffersSettings = false } }
     var errorOffersSettings = false
     var successID: UUID?
+    var selectedReminderID: UUID?
     var isBusy: Bool { isProcessing || isSaving || isStartingRecording || isRestoring || isAssisting || isFinishingRecording }
     // Capturing is independent of the network worker. Database mutations remain on MainActor.
     var canAcceptCapture: Bool { !isStartingRecording && !isRestoring && !isAssisting && !isFinishingRecording }
@@ -126,6 +127,19 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         context.autosaveEnabled = false
         recorder.onFinish = { [weak self] success in self?.finishRecording(success: success) }
         self.connectivity.onReconnect = { [weak self] in Task { await self?.processQueue() } }
+        if let service = self.notifications as? NotificationService {
+            service.onResponse = { [weak self] action in
+                guard let self else { return }
+                switch action {
+                case .complete(let id):
+                    self.complete(id: id)
+                case .snooze(let id):
+                    _ = await self.snooze(id: id)
+                case .open(let id):
+                    self.selectedReminderID = id
+                }
+            }
+        }
     }
 
     convenience init(container: ModelContainer, notifications: (any ReminderScheduling)? = nil,
@@ -388,16 +402,32 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     }
 
     func prepare(id: UUID, draft: ItemDraft) throws {
-        guard let capture = try capture(id), [.review, .committing, .saved].contains(capture.state) else { throw InputError.invalidFields }
-        if let item = try item(id) { item.apply(draft); item.isReady = false }
-        else { context.insert(SavedItem(id: id, draft: draft, createdAt: capture.createdAt)) }
-        capture.state = .committing; capture.message = nil
+        let capture = try capture(id)
+        let existingItem = try item(id)
+        guard capture != nil || existingItem != nil else { throw InputError.invalidFields }
+        if let capture, ![.review, .committing, .saved].contains(capture.state) {
+            throw InputError.invalidFields
+        }
+        if let item = existingItem {
+            item.apply(draft)
+            if item.audioFilename == nil { item.audioFilename = capture?.audioFilename }
+            item.isReady = false
+        } else if let capture {
+            context.insert(SavedItem(id: id, draft: draft, createdAt: capture.createdAt, audioFilename: capture.audioFilename))
+        }
+        capture?.state = .committing
+        capture?.message = nil
         try persist()
     }
 
     func finish(id: UUID) throws {
-        guard let item = try item(id), let capture = try capture(id) else { throw InputError.invalidFields }
-        item.isReady = true; capture.state = .saved; capture.message = nil
+        guard let item = try item(id) else { throw InputError.invalidFields }
+        if let capture = try capture(id) {
+            if item.audioFilename == nil { item.audioFilename = capture.audioFilename }
+            capture.state = .saved
+            capture.message = nil
+        }
+        item.isReady = true
         try persist()
     }
 
@@ -434,6 +464,21 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         }
     }
 
+    func complete(id: UUID) {
+        guard let item = try? item(id) else { return }
+        complete(item)
+    }
+
+    @discardableResult
+    func snooze(id: UUID, to newDue: Date = QuickSnooze.plusOneHour()) async -> Bool {
+        guard let item = try? item(id), item.kind == .reminder, item.isReady, item.completedAt == nil else {
+            return false
+        }
+        var draft = item.draft
+        draft.due = newDue
+        return await save(id: id, draft: draft, showSuccess: false)
+    }
+
     func complete(_ item: SavedItem) {
         guard !isBusy, item.kind == .reminder, item.isReady, item.completedAt == nil else { return }
         do {
@@ -451,26 +496,50 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     func deleteCapture(id: UUID) {
         guard !isBusy else { return }
         do {
-            guard let capture = try capture(id) else { return }
-            capture.state = .deleting
-            if let item = try item(id) { item.isReady = false }
+            let capture = try capture(id)
+            let item = try item(id)
+            guard capture != nil || item != nil else { return }
+
+            capture?.state = .deleting
+            item?.isReady = false
             try persist()
-            try finishDeletion(capture)
+
+            try finishDeletion(id: id, capture: capture, item: item)
             if successID == id { successID = nil }
         } catch { errorMessage = error.localizedDescription }
     }
 
     private func finishDeletion(_ capture: Capture) throws {
+        try finishDeletion(id: capture.id, capture: capture, item: try item(capture.id))
+    }
+
+    private func finishDeletion(id: UUID, capture: Capture?, item: SavedItem?) throws {
         // Persist the user's confirmed intent first, so a crash cannot resurrect a deleted reminder.
-        notifications.cancel(id: capture.id)
-        if try !captures().contains(where: { $0.id != capture.id && $0.audioFilename == capture.audioFilename }) {
-            try AudioFiles.remove(capture.audioFilename)
+        notifications.cancel(id: id)
+        if playback.isPlaying(id: id) {
+            playback.stop()
         }
-        if let item = try item(capture.id) {
+
+        let filenamesToClean = Set([capture?.audioFilename, item?.audioFilename].compactMap { $0 })
+        let allCaptures = try captures()
+        let allItems = try items()
+
+        for filename in filenamesToClean {
+            let hasOtherCapture = allCaptures.contains { $0.id != id && $0.audioFilename == filename }
+            let hasOtherItem = allItems.contains { $0.id != id && $0.audioFilename == filename }
+
+            if !hasOtherCapture && !hasOtherItem {
+                try AudioFiles.remove(filename)
+            }
+        }
+
+        if let item {
             try AudioFiles.remove(contentSession(item)?.audioFilename)
             context.delete(item)
         }
-        context.delete(capture)
+        if let capture {
+            context.delete(capture)
+        }
         try persist()
     }
 
@@ -580,7 +649,7 @@ extension AppStore {
     }
 
     func audioURL(id: UUID) throws -> URL {
-        guard let filename = try capture(id)?.audioFilename else { throw CocoaError(.fileNoSuchFile) }
+        guard let filename = try item(id)?.audioFilename ?? capture(id)?.audioFilename else { throw CocoaError(.fileNoSuchFile) }
         return try AudioFiles.url(for: filename)
     }
     func hasAudio(id: UUID) -> Bool {
@@ -671,9 +740,19 @@ extension AppStore {
     }
 
     func acceptContentEdit(_ item: SavedItem) async -> Bool {
-        guard !isBusy, !recorder.isRecording, let session = contentSession(item), let edit = session.candidate else { return false }
-        guard item.draft == session.baseline else {
-            errorMessage = "تغيّر العنصر منذ بدء التعديل. ارفض الاقتراح وابدأ من النسخة الحالية."; return false
+        guard !isBusy, !recorder.isRecording, let session = contentSession(item), var edit = session.candidate else { return false }
+        if item.draft != session.baseline {
+            guard item.draft.hasOnlyChecklistModifications(from: session.baseline) else {
+                errorMessage = "تغيّر العنصر منذ بدء التعديل. ارفض الاقتراح وابدأ من النسخة الحالية."
+                return false
+            }
+            let sourceNotes = item.notes ?? item.displayNotes ?? item.transcript
+            do {
+                edit = try edit.preservingChecks(from: sourceNotes, cleanup: false)
+            } catch {
+                errorMessage = "تغيّر العنصر منذ بدء التعديل. ارفض الاقتراح وابدأ من النسخة الحالية."
+                return false
+            }
         }
         isAssisting = true
         defer { isAssisting = false }

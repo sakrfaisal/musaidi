@@ -311,8 +311,14 @@ import MusaidiCore
         #expect(item.editData == nil); #expect(item.draft == draft())
         await store.startContentEdit(item, voice: false)
         store.toggleChecklist(item, line: 1)
-        #expect(!(await store.acceptContentEdit(item)))
+        #expect(await store.acceptContentEdit(item))
         #expect(item.notes?.contains("- [x] الثاني") == true)
+        #expect(item.notes?.contains("- [ ] الثالث") == true)
+
+        // Non-checklist concurrent modification must reject stale acceptance
+        await store.startContentEdit(item, voice: false)
+        item.title = "عنوان متضارب"
+        #expect(!(await store.acceptContentEdit(item)))
     }
     @Test func acceptedContentKeepsCompletedReminderAndTranscript() async throws {
         let notifications = PersistenceTests.Notifications()
@@ -349,6 +355,116 @@ import MusaidiCore
         #expect(store.hasAudio(id: second.id))
         store.deleteCapture(id: second.id)
         #expect(!FileManager.default.fileExists(atPath: try AudioFiles.url(for: filename).path))
+    }
+
+    // MARK: - R-06 SavedItem Audio Decoupling Tests
+
+    @Test func savedItemPlaysAudioAfterCaptureIsPruned() async throws {
+        let store = AppStore(container: try container(), notifications: PersistenceTests.Notifications())
+        let filename = UUID().uuidString + ".wav"
+        let fileURL = try AudioFiles.url(for: filename)
+        try Data([1, 2, 3, 4]).write(to: fileURL)
+        defer { try? AudioFiles.remove(filename) }
+
+        let capture = Capture(text: "تسجيل صوتي", audioFilename: filename, state: .review)
+        store.context.insert(capture); try store.context.save()
+
+        let draft = ItemDraft(transcript: "تسجيل صوتي", kind: .note, title: "ملاحظة صوتية", project: nil, due: nil)
+        try store.prepare(id: capture.id, draft: draft)
+        try store.finish(id: capture.id)
+
+        let item = try #require(try store.item(capture.id))
+        #expect(item.audioFilename == filename)
+        #expect(store.hasAudio(id: capture.id))
+
+        // Prune/delete the Capture record from persistence
+        store.context.delete(capture)
+        try store.context.save()
+
+        #expect(try store.capture(capture.id) == nil)
+        #expect(try store.item(capture.id) != nil)
+        #expect(store.hasAudio(id: capture.id))
+        let resolvedURL = try store.audioURL(id: capture.id)
+        #expect(resolvedURL.path == fileURL.path)
+        #expect(FileManager.default.fileExists(atPath: resolvedURL.path))
+    }
+
+    @Test func deletingSavedItemRemovesAudioWhenCaptureIsPruned() async throws {
+        let notifications = PersistenceTests.Notifications()
+        let store = AppStore(container: try container(), notifications: notifications)
+        let filename = UUID().uuidString + ".wav"
+        let fileURL = try AudioFiles.url(for: filename)
+        try Data([1, 2, 3, 4]).write(to: fileURL)
+        defer { try? AudioFiles.remove(filename) }
+
+        let capture = Capture(text: "تسجيل للحذف", audioFilename: filename, state: .review)
+        store.context.insert(capture); try store.context.save()
+
+        let draft = ItemDraft(transcript: "تسجيل للحذف", kind: .reminder, title: "تذكير صوتي", project: nil, due: Date().addingTimeInterval(3600))
+        try store.prepare(id: capture.id, draft: draft)
+        try store.finish(id: capture.id)
+
+        // Prune the Capture record
+        store.context.delete(capture)
+        try store.context.save()
+        #expect(try store.capture(capture.id) == nil)
+
+        // Delete the SavedItem via deleteCapture
+        store.deleteCapture(id: capture.id)
+
+        #expect(try store.item(capture.id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    @Test func sharedAudioBetweenSplitItemsSurvivesUntilAllDeleted() async throws {
+        let store = AppStore(container: try container(), notifications: PersistenceTests.Notifications())
+        let filename = UUID().uuidString + ".wav"
+        let fileURL = try AudioFiles.url(for: filename)
+        try Data([1, 2, 3, 4]).write(to: fileURL)
+        defer { try? AudioFiles.remove(filename) }
+
+        let cap1 = Capture(text: "الأول", audioFilename: filename, state: .review)
+        let cap2 = Capture(text: "الثاني", audioFilename: filename, state: .review)
+        store.context.insert(cap1); store.context.insert(cap2); try store.context.save()
+
+        let draft1 = ItemDraft(transcript: "الأول", kind: .note, title: "أول", project: nil, due: nil)
+        let draft2 = ItemDraft(transcript: "الثاني", kind: .note, title: "ثاني", project: nil, due: nil)
+        try store.prepare(id: cap1.id, draft: draft1); try store.finish(id: cap1.id)
+        try store.prepare(id: cap2.id, draft: draft2); try store.finish(id: cap2.id)
+
+        // Prune both Capture records
+        store.context.delete(cap1); store.context.delete(cap2); try store.context.save()
+
+        // Delete first SavedItem
+        store.deleteCapture(id: cap1.id)
+        #expect(try store.item(cap1.id) == nil)
+        #expect(try store.item(cap2.id) != nil)
+        #expect(store.hasAudio(id: cap2.id))
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Delete second SavedItem
+        store.deleteCapture(id: cap2.id)
+        #expect(try store.item(cap2.id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    @Test func legacySavedItemWithoutAudioFilenameFallsBackToCapture() async throws {
+        let store = AppStore(container: try container(), notifications: PersistenceTests.Notifications())
+        let filename = UUID().uuidString + ".wav"
+        let fileURL = try AudioFiles.url(for: filename)
+        try Data([1, 2, 3]).write(to: fileURL)
+        defer { try? AudioFiles.remove(filename) }
+
+        let draft = ItemDraft(transcript: "قديم", kind: .note, title: "قديم", project: nil, due: nil)
+        let capture = Capture(text: "قديم", audioFilename: filename, state: .saved)
+        let legacyItem = SavedItem(id: capture.id, draft: draft, createdAt: Date(), audioFilename: nil)
+        store.context.insert(legacyItem)
+        store.context.insert(capture)
+        try store.context.save()
+
+        #expect(legacyItem.audioFilename == nil)
+        #expect(store.hasAudio(id: capture.id))
+        #expect(try store.audioURL(id: capture.id).path == fileURL.path)
     }
 
     // MARK: - Background Task Protection Tests (R-07)
@@ -503,6 +619,7 @@ private enum PreviousAssistantSchema: VersionedSchema {
             let item = try #require(try store.item(id))
             #expect(item.title == "محفوظ سابقًا"); #expect(item.notes == "- [x] منجز")
             #expect(item.transcript == "تفريغ أصلي"); #expect(item.editData == nil)
+            #expect(item.audioFilename == nil)
             item.editData = try JSONEncoder().encode(ContentSession(baseline: item.draft, command: "تحسين"))
             store.toggleChecklist(item, line: 0)
             store.rememberReview(id: id, draft: item.draft)

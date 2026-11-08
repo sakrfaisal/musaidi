@@ -55,15 +55,17 @@ enum CaptureState: String {
     var isReady: Bool
     var notes: String?
     var editData: Data?
+    var audioFilename: String? = nil
 
     var kind: ItemKind { ItemKind(rawValue: kindRaw) ?? .note }
     var draft: ItemDraft {
         ItemDraft(transcript: transcript, kind: kind, title: title, project: project, due: due, notes: notes)
     }
-    init(id: UUID, draft: ItemDraft, createdAt: Date = Date()) {
+    init(id: UUID, draft: ItemDraft, createdAt: Date = Date(), audioFilename: String? = nil) {
         self.id = id; self.createdAt = createdAt; self.transcript = draft.transcript
         self.kindRaw = draft.kind.rawValue; self.title = draft.title; self.project = draft.project
         self.due = draft.due; self.isReady = false; self.notes = draft.notes
+        self.audioFilename = audioFilename
     }
     func apply(_ draft: ItemDraft) {
         transcript = draft.transcript; kindRaw = draft.kind.rawValue; title = draft.title

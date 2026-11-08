@@ -112,6 +112,48 @@ public struct ItemDraft: Codable, Equatable, Sendable {
     }
 }
 
+extension ItemDraft {
+    /// Returns `true` if `self` and `baseline` are identical except possibly for
+    /// checklist checkmark states (`- [ ] ` vs `- [x] ` / `- [X] `) in their notes.
+    public func hasOnlyChecklistModifications(from baseline: ItemDraft) -> Bool {
+        guard transcript == baseline.transcript,
+              kind == baseline.kind,
+              title == baseline.title,
+              project == baseline.project,
+              due == baseline.due else {
+            return false
+        }
+        if notes == baseline.notes { return true }
+        let notesA = notes ?? ""
+        let notesB = baseline.notes ?? ""
+        return Self.notesHaveOnlyChecklistModifications(notesA, notesB)
+    }
+
+    /// Compares two note strings line-by-line to ensure they differ only in checklist checkmark states.
+    public static func notesHaveOnlyChecklistModifications(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let aLines = a.components(separatedBy: .newlines)
+        let bLines = b.components(separatedBy: .newlines)
+        guard aLines.count == bLines.count else { return false }
+
+        for (aLine, bLine) in zip(aLines, bLines) {
+            if aLine == bLine { continue }
+            let aBlock = MarkdownBlock.parse(aLine)
+            let bBlock = MarkdownBlock.parse(bLine)
+            switch (aBlock, bBlock) {
+            case (.check(let aText, _), .check(let bText, _)):
+                guard aText == bText else { return false }
+                let aIndent = aLine.prefix(while: { $0.isWhitespace })
+                let bIndent = bLine.prefix(while: { $0.isWhitespace })
+                guard aIndent == bIndent else { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+}
+
 public struct ProposalAssessment: Sendable {
     public let draft: ItemDraft
     public let questions: [String]

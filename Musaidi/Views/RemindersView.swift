@@ -153,6 +153,15 @@ struct RemindersView: View {
                 ItemDetailView(item: item)
             }
         }
+        .onChange(of: store.selectedReminderID) { _, id in
+            if let id, let item = items.first(where: { $0.id == id }) {
+                if item.completedAt != nil {
+                    finished = true
+                }
+                selectedItemForDetail = item
+                store.selectedReminderID = nil
+            }
+        }
     }
 
     private var projectFilterSection: some View {

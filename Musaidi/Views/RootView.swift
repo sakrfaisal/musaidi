@@ -18,6 +18,9 @@ struct RootView: View {
                 .tabItem { Label("الإعدادات", systemImage: "gearshape") }.tag(3)
         }
         .onChange(of: tab) { _, _ in store.recorder.stop() }
+        .onChange(of: store.selectedReminderID) { _, id in
+            if id != nil { tab = 1 }
+        }
         .tint(Theme.blue)
         .sheet(isPresented: $showingProjects) { ProjectsView() }
         .alert("تعذّر إتمام العملية", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {

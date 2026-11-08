@@ -148,4 +148,57 @@ import Testing
             #expect(throws: InputError.invalidFields) { try edit.preservingChecks(from: "- [x] أول", cleanup: true) }
         }
     }
+    @Test func onlyChecklistCheckmarksDifferReturnsTrue() {
+        let baseDraft = ItemDraft(transcript: "تسوق", kind: .note, title: "أغراض", project: "المنزل", due: nil, notes: "- [ ] خبز\n  - [ ] حليب\n- [x] جبن")
+        let updatedDraft = ItemDraft(transcript: "تسوق", kind: .note, title: "أغراض", project: "المنزل", due: nil, notes: "- [x] خبز\n  - [X] حليب\n- [ ] جبن")
+        #expect(updatedDraft.hasOnlyChecklistModifications(from: baseDraft))
+        #expect(baseDraft.hasOnlyChecklistModifications(from: updatedDraft))
+    }
+    @Test func nonChecklistOrContentModificationsReturnFalse() {
+        let baseDraft = ItemDraft(transcript: "تسوق", kind: .note, title: "أغراض", project: "المنزل", due: nil, notes: "- [ ] خبز\n- [ ] حليب")
+
+        // Title modified
+        var diffTitle = baseDraft; diffTitle.title = "أغراض جديدة"
+        #expect(!diffTitle.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Kind modified
+        var diffKind = baseDraft; diffKind.kind = .reminder
+        #expect(!diffKind.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Due modified
+        var diffDue = baseDraft; diffDue.due = Date()
+        #expect(!diffDue.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Transcript modified
+        var diffTranscript = baseDraft; diffTranscript.transcript = "شراء"
+        #expect(!diffTranscript.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Project modified
+        var diffProject = baseDraft; diffProject.project = "العمل"
+        #expect(!diffProject.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Text content modified
+        var diffText = baseDraft; diffText.notes = "- [ ] خبز بلدي\n- [ ] حليب"
+        #expect(!diffText.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Line count modified (added line)
+        var addedLine = baseDraft; addedLine.notes = "- [ ] خبز\n- [ ] حليب\n- [ ] بيض"
+        #expect(!addedLine.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Indentation modified
+        var diffIndent = baseDraft; diffIndent.notes = "  - [ ] خبز\n- [ ] حليب"
+        #expect(!diffIndent.hasOnlyChecklistModifications(from: baseDraft))
+
+        // Bullet line (non-check) modified
+        let bulletBase = ItemDraft(transcript: "t", kind: .note, title: "T", project: nil, due: nil, notes: "- نقطة 1\n- نقطة 2")
+        let bulletDiff = ItemDraft(transcript: "t", kind: .note, title: "T", project: nil, due: nil, notes: "- نقطة 1\n- نقطة مختلفة")
+        #expect(!bulletDiff.hasOnlyChecklistModifications(from: bulletBase))
+    }
+    @Test func identicalOrEmptyNotesReturnTrue() {
+        let empty1 = ItemDraft(transcript: "t", kind: .note, title: "T", project: nil, due: nil, notes: nil)
+        let empty2 = ItemDraft(transcript: "t", kind: .note, title: "T", project: nil, due: nil, notes: "")
+        let empty3 = ItemDraft(transcript: "t", kind: .note, title: "T", project: nil, due: nil, notes: nil)
+        #expect(empty1.hasOnlyChecklistModifications(from: empty3))
+        #expect(empty1.hasOnlyChecklistModifications(from: empty2))
+    }
 }
