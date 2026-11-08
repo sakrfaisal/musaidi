@@ -10,10 +10,10 @@ import MusaidiCore
     // MARK: - ProjectFilterBar Tests (R-10)
 
     @Test func testProjectFilterBarInstantiationAndSelectionLogic() throws {
-        let schema = Schema([Project.self])
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
-        let context = ModelContext(container)
+        let context = container.mainContext
 
         let projectA = Project(name: "العمل")
         let projectB = Project(name: "المنزل")
@@ -47,7 +47,7 @@ import MusaidiCore
         #expect(dumped.contains("المنزل"))
 
         // UIHostingController layout test
-        let host = UIHostingController(rootView: bar)
+        let host = UIHostingController(rootView: bar.modelContainer(container))
         _ = host.view
         host.view.layoutIfNeeded()
         #expect(host.view.bounds.width >= 0)

@@ -122,10 +122,10 @@ import MusaidiCore
 
     @Test func testItemSummaryInstantiationAndRTLChevronSymbol() throws {
         // 1. Set up an isolated in-memory ModelContainer for SwiftData models
-        let schema = Schema([SavedItem.self])
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [configuration])
-        let context = ModelContext(container)
+        let context = container.mainContext
 
         // 2. Instantiate a realistic SavedItem with title, project, due date, and checklist notes
         let dueDate = Date().addingTimeInterval(3600)
@@ -174,10 +174,10 @@ import MusaidiCore
     }
 
     @Test func testItemSummaryCompletedStateAndLayoutVariants() throws {
-        let schema = Schema([SavedItem.self])
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [configuration])
-        let context = ModelContext(container)
+        let context = container.mainContext
 
         let completedDate = Date()
         let draft = ItemDraft(
