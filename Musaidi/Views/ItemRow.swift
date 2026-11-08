@@ -10,7 +10,6 @@ struct ItemRow: View {
     @State private var editing = false
     @State private var confirmingDelete = false
     @State private var snoozingCustom = false
-    @State private var snoozeDate = Date().addingTimeInterval(3600)
     @State private var playbackError: String?
     @State private var hasAudio: Bool = false
 
@@ -69,10 +68,7 @@ struct ItemRow: View {
             Divider()
 
             Button {
-                snoozeDate = max(item.due ?? Date(), Date()).addingTimeInterval(3600)
-                Task { @MainActor in
-                    snoozingCustom = true
-                }
+                snoozingCustom = true
             } label: {
                 Label("تاريخ مخصص...", systemImage: "calendar")
             }
@@ -202,30 +198,7 @@ struct ItemRow: View {
         }
         .sheet(isPresented: $editing) { ItemEditor(id: item.id, draft: item.draft) }
         .sheet(isPresented: $snoozingCustom) {
-            NavigationStack {
-                Form {
-                    Section {
-                        DatePicker("الموعد الجديد", selection: $snoozeDate, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                            .environment(\.locale, Theme.locale)
-
-                        Button("تأجيل التذكير") {
-                            snooze(to: snoozeDate)
-                            snoozingCustom = false
-                        }
-                        .frame(minHeight: 44)
-                        .disabled(store.isBusy || snoozeDate <= Date())
-
-                        if let error = store.errorMessage { Text(error).foregroundStyle(.red) }
-                    }
-                    .listRowBackground(Theme.surface)
-                }
-                .musaidiSheetStyle()
-                .listRowSeparatorTint(Theme.border)
-                .navigationTitle("تأجيل")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("إغلاق") { snoozingCustom = false }.disabled(store.isSaving) } }
-            }
-            .presentationDetents([.medium, .large])
-            .interactiveDismissDisabled(store.isSaving)
+            CustomSnoozeSheet(item: item)
         }
         .confirmationDialog("حذف «\(item.title)»؟", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("حذف العنصر والتسجيل", role: .destructive) {

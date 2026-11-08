@@ -13,7 +13,6 @@ struct RemindersView: View {
     @State private var itemToDelete: SavedItem?
     @State private var confirmingDelete = false
     @State private var snoozingItem: SavedItem?
-    @State private var snoozeDate = Date().addingTimeInterval(3600)
     @State private var selectedItemForDetail: SavedItem?
 
     private var isSearching: Bool {
@@ -61,7 +60,7 @@ struct RemindersView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
                 if !projects.isEmpty {
-                    projectFilterSection
+                    ProjectFilterBar(projects: projects, selectedProject: $selectedProject)
                 }
 
                 if reminders().isEmpty {
@@ -112,7 +111,6 @@ struct RemindersView: View {
 
                                 if !finished && item.completedAt == nil {
                                     Button {
-                                        snoozeDate = max(item.due ?? Date(), Date()).addingTimeInterval(3600)
                                         snoozingItem = item
                                     } label: {
                                         Label("تأجيل", systemImage: "clock.arrow.circlepath")
@@ -146,7 +144,7 @@ struct RemindersView: View {
             Text("سيُلغى إشعار التذكير ويُحذف التسجيل المحلي المرتبط به.")
         }
         .sheet(item: $snoozingItem) { item in
-            snoozeSheet(for: item)
+            CustomSnoozeSheet(item: item)
         }
         .sheet(item: $selectedItemForDetail) { item in
             NavigationStack {
@@ -162,80 +160,5 @@ struct RemindersView: View {
                 store.selectedReminderID = nil
             }
         }
-    }
-
-    private var projectFilterSection: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                FilterChip(
-                    title: "كل المشاريع",
-                    isSelected: selectedProject == nil
-                ) {
-                    selectedProject = nil
-                }
-
-                FilterChip(
-                    title: "بدون مشروع",
-                    isSelected: selectedProject == ""
-                ) {
-                    selectedProject = selectedProject == "" ? nil : ""
-                }
-
-                ForEach(projects) { project in
-                    FilterChip(
-                        title: project.name,
-                        isSelected: selectedProject == project.name
-                    ) {
-                        selectedProject = selectedProject == project.name ? nil : project.name
-                    }
-                }
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-        }
-        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-    }
-
-    @ViewBuilder
-    private func snoozeSheet(for item: SavedItem) -> some View {
-        NavigationStack {
-            Form {
-                Section {
-                    DatePicker("الموعد الجديد", selection: $snoozeDate, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                        .environment(\.locale, Theme.locale)
-
-                    Button("تأجيل التذكير") {
-                        Haptics.playSelection()
-                        Task {
-                            var draft = item.draft
-                            draft.due = snoozeDate
-                            if await store.save(id: item.id, draft: draft) {
-                                snoozingItem = nil
-                            }
-                        }
-                    }
-                    .frame(minHeight: 44)
-                    .disabled(store.isBusy || snoozeDate <= Date())
-
-                    if let error = store.errorMessage {
-                        Text(error).foregroundStyle(.red)
-                    }
-                }
-                .listRowBackground(Theme.surface)
-            }
-            .musaidiSheetStyle()
-            .listRowSeparatorTint(Theme.border)
-            .navigationTitle("تأجيل")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("إغلاق") { snoozingItem = nil }
-                        .disabled(store.isSaving)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .interactiveDismissDisabled(store.isSaving)
     }
 }

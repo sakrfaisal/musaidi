@@ -4,6 +4,8 @@ import UIKit
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = false
+    @State private var showingOnboarding = false
     @State private var tab = 0
     @State private var showingProjects = false
     var body: some View {
@@ -23,6 +25,18 @@ struct RootView: View {
         }
         .tint(Theme.blue)
         .sheet(isPresented: $showingProjects) { ProjectsView() }
+        .sheet(isPresented: $showingOnboarding) {
+            OnboardingView(onComplete: {
+                hasCompletedOnboarding = true
+                showingOnboarding = false
+            })
+            .interactiveDismissDisabled(!hasCompletedOnboarding)
+        }
+        .onAppear {
+            if !hasCompletedOnboarding {
+                showingOnboarding = true
+            }
+        }
         .alert("تعذّر إتمام العملية", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("حسنًا") { store.errorMessage = nil }
             if store.errorOffersSettings {

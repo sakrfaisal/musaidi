@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(Haptics.defaultsKey) private var hapticsEnabled = true
     @Environment(AppStore.self) private var store
     @State private var showingProjects = false
+    @State private var showingOnboarding = false
 
     var body: some View {
         Form {
@@ -136,6 +137,14 @@ struct SettingsView: View {
 
             Section {
                 Button {
+                    showingOnboarding = true
+                } label: {
+                    Label("جولة في الميزات والأذونات", systemImage: "sparkles")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+
+                Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
@@ -147,8 +156,11 @@ struct SettingsView: View {
             } header: {
                 Text("الميكروفون والإشعارات")
             } footer: {
-                Text("يمكنك مراجعة أذونات الميكروفون والإشعارات من إعدادات iPhone.")
+                Text("يمكنك إعادة مراجعة مزايا التطبيق أو تعديل أذونات النظام في أي وقت.")
             }.listRowBackground(Theme.surface)
+            .sheet(isPresented: $showingOnboarding) {
+                OnboardingView()
+            }
 
             if #available(iOS 26.0, *) {
                 Section {

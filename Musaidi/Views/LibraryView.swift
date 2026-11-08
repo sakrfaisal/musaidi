@@ -57,7 +57,7 @@ struct LibraryView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
             if !projects.isEmpty {
-                projectFilterSection
+                ProjectFilterBar(projects: projects, selectedProject: $selectedProject)
             }
 
             if filtered.isEmpty {
@@ -154,39 +154,5 @@ struct LibraryView: View {
                 }
                 .accessibilityLabel("حذف \(item.title)")
             }
-    }
-
-    private var projectFilterSection: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                FilterChip(
-                    title: "كل المشاريع",
-                    isSelected: selectedProject == nil
-                ) {
-                    selectedProject = nil
-                }
-
-                FilterChip(
-                    title: "بدون مشروع",
-                    isSelected: selectedProject == ""
-                ) {
-                    selectedProject = selectedProject == "" ? nil : ""
-                }
-
-                ForEach(projects) { project in
-                    FilterChip(
-                        title: project.name,
-                        isSelected: selectedProject == project.name
-                    ) {
-                        selectedProject = selectedProject == project.name ? nil : project.name
-                    }
-                }
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-        }
-        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
     }
 }
