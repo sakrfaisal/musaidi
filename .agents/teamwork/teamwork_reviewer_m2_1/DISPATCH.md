@@ -1,39 +1,32 @@
-## 2026-11-01T13:25:45Z
-You are a teamwork_reviewer subagent reviewing Milestone 2: Design System Polish & Universal Accessibility.
-Your Working Directory: /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_reviewer_m2_1/
-You must write coordination and state files only to your working directory.
+## 2026-11-07T22:05:00Z
 
-MANDATORY FIRST STEP: Read the authoritative user request at:
-/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/ORIGINAL_REQUEST.md
-Also read the project architecture and milestone contracts at:
-/Users/sakhr/projects/ai_voice_assistant/PROJECT.md
+# Reviewer Dispatch: Milestone 2 (Reviewer 1)
 
-Worker Deliverables to Review:
-- Changes log: /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_worker_m2/changes.md
-- Handoff report: /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_worker_m2/handoff.md
+## Identity & Scope
+- Working directory: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_reviewer_m2_1`
+- Role: Reviewer 1 (`teamwork_reviewer`)
+- Branch: `feature/musaidi-roadmap-improvements`
+- Commit: `6e50bc4`
 
-Review Scope:
-1. Examine code changes across all 7 modified files:
-   - `Musaidi/Views/Theme.swift`
-   - `Musaidi/Views/SettingsView.swift`
-   - `Musaidi/Views/ItemEditor.swift`
-   - `Musaidi/Views/ProjectsView.swift`
-   - `Musaidi/Views/ItemRow.swift`
-   - `Musaidi/Views/PendingRow.swift`
-   - `Musaidi/Views/HomeView.swift`
-2. Verify:
-   - Does `Theme.action` adaptively switch between light `#146477` and dark `#4CB8CF`?
-   - Does `Theme.onAction` guarantee readable text in both modes?
-   - Are all touch targets (Settings appearance rows, trash buttons in ItemRow/PendingRow/ProjectsView) guaranteed to meet or exceed 44x44pt with `.contentShape(Rectangle())`?
-   - Are `ItemEditor` and `ProjectsView` sheets cleanly styled with `Theme.background` and `Theme.surface`?
-   - Does `ItemSummary` scale cleanly under Dynamic Type AX text sizes with `VStackLayout`?
-3. Execute verification commands:
-   - Run `bash scripts/test_core.sh`
-   - Run `python3 scripts/generate_project.py`
-4. Formulate an explicit verdict: `APPROVE` or `REQUEST_CHANGES`.
+## Mandatory Documents to Read First
+- ORIGINAL_REQUEST path: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/ORIGINAL_REQUEST.md`
+- Master Plan: `/Users/sakhr/projects/ai_voice_assistant/PROJECT_REVIEW.md` (§1 Application logic and business workflows)
+- Project Scope: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/orchestrator_2/PROJECT.md`
+- Forensic Auditor Report: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_auditor_m2/handoff.md`
+- Worker Handoff Report: `/Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_worker_m2/handoff.md`
 
-Key Constraints:
-- Apple M1 with 8 GB RAM: keep CPU/memory modest. Run builds/tests sequentially (`-jobs 1`).
-- Write your review to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_reviewer_m2_1/review.md
-- Write your 5-component handoff report to /Users/sakhr/projects/ai_voice_assistant/.agents/teamwork/teamwork_reviewer_m2_1/handoff.md with explicit Verdict (`APPROVE` or `REQUEST_CHANGES`).
-- Send completion message to orchestrator with verdict and file paths.
+## Review Tasks
+1. Review all code changes in commit `6e50bc4`:
+   - R-04: `AudioRecorder.swift:42` (`.playAndRecord` with `[.allowBluetooth, .defaultToSpeaker]`)
+   - R-14: `AudioRecorder.swift:45-51` (MPEG-4 AAC mono 16 kHz 32 kbps), `AudioFiles.swift:70-98` (dual `.m4a` / `.wav` support and fallback), `GeminiClient.swift` (MIME detection for `"audio/m4a"` / `"audio/wav"`)
+   - R-05: `AudioFiles.swift:120-245` (`AudioPlaybackCoordinator` interruption & route-change observers), `ItemDetailView.swift:113-118` (`.onDisappear`)
+   - R-07: `AppStore.swift` (`BackgroundTaskManaging`, `processQueue` background task wrapping)
+2. Run verification commands:
+   - `bash scripts/test_core.sh`
+   - `DEVICE_ID=$(DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun simctl list devices available | grep "iPhone 17 Pro (" | head -1 | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')`
+   - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun simctl boot "$DEVICE_ID"`
+   - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project Musaidi.xcodeproj -scheme Musaidi -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE_ID" -only-testing:MusaidiTests/DesignSystemAndThemeTests -only-testing:MusaidiTests/HapticsTests -only-testing:MusaidiTests/PersistenceTests -only-testing:MusaidiTests/AudioPlaybackTests -jobs 1 -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO`
+   - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun simctl shutdown "$DEVICE_ID"`
+3. Respect Apple M1 8GB RAM constraints per AGENTS.md: sequential execution (`-jobs 1`), immediate simulator shutdown.
+
+Deliver your review verdict (**APPROVE** or **REQUEST_CHANGES**) in `handoff.md` and send a message when done.

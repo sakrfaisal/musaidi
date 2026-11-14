@@ -1,0 +1,26 @@
+--- a/MusaidiTests/ComponentDeduplicationTests.swift
++++ b/MusaidiTests/ComponentDeduplicationTests.swift
+@@ -12,3 +12,3 @@
+     @Test func testProjectFilterBarInstantiationAndSelectionLogic() throws {
+-        let schema = Schema([Project.self])
++        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+--- a/MusaidiTests/DesignSystemAndThemeTests.swift
++++ b/MusaidiTests/DesignSystemAndThemeTests.swift
+@@ -124,3 +124,3 @@
+         // 1. Set up an isolated in-memory ModelContainer for SwiftData models
+-        let schema = Schema([SavedItem.self])
++        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+@@ -176,3 +176,3 @@
+     @Test func testItemSummaryCompletedStateAndLayoutVariants() throws {
+-        let schema = Schema([SavedItem.self])
++        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+--- a/MusaidiTests/M5AdversarialStressTests.swift
++++ b/MusaidiTests/M5AdversarialStressTests.swift
+@@ -208,3 +208,3 @@
+     func testProjectFilterBarSelectionTransitions() throws {
+-        let schema = Schema([Project.self])
++        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)

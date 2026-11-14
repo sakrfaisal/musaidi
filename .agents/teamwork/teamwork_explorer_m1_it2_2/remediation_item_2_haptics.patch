@@ -1,0 +1,188 @@
+--- a/Musaidi/Services/Haptics.swift
++++ b/Musaidi/Services/Haptics.swift
+@@ -10,8 +10,26 @@
+ 
+ @MainActor
+ public enum Haptics {
+-    /// Runtime switch for testing or user preference toggling.
+-    public static var isEnabled: Bool = true
++    public static let defaultsKey = "hapticFeedbackEnabled"
++
++    /// Runtime switch backed by UserDefaults, with in-memory override support for testing.
++    public static var isEnabled: Bool {
++        get {
++            if let override = _overrideEnabled { return override }
++            return UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
++        }
++        set {
++            _overrideEnabled = newValue
++            UserDefaults.standard.set(newValue, forKey: defaultsKey)
++        }
++    }
++    private static var _overrideEnabled: Bool?
++
++    #if DEBUG
++    public static func resetOverride() {
++        _overrideEnabled = nil
++    }
++    #endif
+ 
+     #if DEBUG
+     public enum FeedbackType: Equatable, Sendable {
+@@ -156,22 +174,24 @@
+     public static var isEnabled: Bool {
+         get {
+             if let override = _overrideEnabled { return override }
+-            let defaults = UserDefaults.standard
+-            if defaults.object(forKey: defaultsKey) == nil {
+-                return true // Default enabled
+-            }
+-            return defaults.bool(forKey: defaultsKey)
++            return UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
+         }
+         set {
+             _overrideEnabled = newValue
++            UserDefaults.standard.set(newValue, forKey: defaultsKey)
+         }
+     }
+     private static var _overrideEnabled: Bool?
++
++    #if DEBUG
++    public static func resetOverride() {
++        _overrideEnabled = nil
++    }
++    #endif
+ 
+     public enum SoundType: Equatable, Sendable {
+         case recordStart
+         case recordStop
+-        case recordCancel
+         case success
+         case warning
+     }
+@@ -182,7 +202,6 @@
+ 
+     public static let recordStartSoundID: SystemSoundID = 1113 // begin_record.caf
+     public static let recordStopSoundID: SystemSoundID = 1114  // end_record.caf
+-    public static let recordCancelSoundID: SystemSoundID = 1115 // jbl_cancel.caf
+     public static let successSoundID: SystemSoundID = 1025     // payment_success.caf
+     public static let warningSoundID: SystemSoundID = 1053     // buzz.caf
+ 
+@@ -194,10 +213,6 @@
+         play(recordStopSoundID, type: .recordStop)
+     }
+ 
+-    public static func playRecordCancel() {
+-        play(recordCancelSoundID, type: .recordCancel)
+-    }
+-
+     public static func playSuccess() {
+         play(successSoundID, type: .success)
+     }
+@@ -207,10 +222,10 @@
+     }
+ 
+     private static func play(_ soundID: SystemSoundID, type: SoundType) {
++        guard isEnabled else { return }
+         #if DEBUG
+         lastPlayedSound = type
+         #endif
+-        guard isEnabled else { return }
+         #if os(iOS) && !targetEnvironment(macCatalyst)
+         AudioServicesPlaySystemSound(soundID)
+         #endif
+--- a/Musaidi/Views/SettingsView.swift
++++ b/Musaidi/Views/SettingsView.swift
+@@ -6,7 +6,7 @@
+     @AppStorage("appAppearance") private var appearance = AppAppearance.system.rawValue
+     @AppStorage(AssistantPersona.storageKey) private var personaRaw = AssistantPersona.default.rawValue
+     @AppStorage(Earcons.defaultsKey) private var earconsEnabled = true
+-    @AppStorage("hapticFeedbackEnabled") private var hapticsEnabled = true
++    @AppStorage(Haptics.defaultsKey) private var hapticsEnabled = true
+     @Environment(AppStore.self) private var store
+     @State private var showingProjects = false
+ 
+@@ -116,6 +116,9 @@
+                         .foregroundStyle(Theme.ink)
+                 }
+                 .tint(Theme.action)
++                .onChange(of: earconsEnabled) { _, newValue in
++                    Earcons.isEnabled = newValue
++                }
+ 
+                 Toggle(isOn: $hapticsEnabled) {
+                     Label("الاهتزازات التفاعلية", systemImage: "iphone.radiowaves.left.and.right")
+--- a/MusaidiTests/HapticsTests.swift
++++ b/MusaidiTests/HapticsTests.swift
+@@ -146,11 +146,6 @@
+         #expect(Earcons.recordStopSoundID == 1114)
+ 
+         Earcons.lastPlayedSound = nil
+-        Earcons.playRecordCancel()
+-        #expect(Earcons.lastPlayedSound == .recordCancel)
+-        #expect(Earcons.recordCancelSoundID == 1115)
+-
+-        Earcons.lastPlayedSound = nil
+         Earcons.playSuccess()
+         #expect(Earcons.lastPlayedSound == .success)
+         #expect(Earcons.successSoundID == 1025)
+@@ -161,17 +156,56 @@
+         #expect(Earcons.warningSoundID == 1053)
+     }
+ 
+-    @Test func testEarconsDefaultsAndToggle() {
++    @Test func testHapticsDefaultsAndPersistence() {
++        #expect(Haptics.defaultsKey == "hapticFeedbackEnabled")
++
++        Haptics.resetOverride()
++        UserDefaults.standard.removeObject(forKey: Haptics.defaultsKey)
++        #expect(Haptics.isEnabled == true)
++
++        Haptics.isEnabled = false
++        #expect(Haptics.isEnabled == false)
++        #expect(UserDefaults.standard.bool(forKey: Haptics.defaultsKey) == false)
++
++        Haptics.resetOverride()
++        #expect(Haptics.isEnabled == false)
++
++        Haptics.isEnabled = true
++        #expect(Haptics.isEnabled == true)
++        #expect(UserDefaults.standard.bool(forKey: Haptics.defaultsKey) == true)
++
++        Haptics.resetOverride()
++        UserDefaults.standard.removeObject(forKey: Haptics.defaultsKey)
++    }
++
++    @Test func testEarconsDefaultsAndPersistence() {
+         #expect(Earcons.defaultsKey == "acousticEarconsEnabled")
++
++        Earcons.resetOverride()
++        UserDefaults.standard.removeObject(forKey: Earcons.defaultsKey)
++        #expect(Earcons.isEnabled == true)
+ 
+         Earcons.isEnabled = false
+         #expect(Earcons.isEnabled == false)
++        #expect(UserDefaults.standard.bool(forKey: Earcons.defaultsKey) == false)
++
++        Earcons.lastPlayedSound = nil
++        Earcons.playRecordStart()
++        #expect(Earcons.lastPlayedSound == nil)
++
++        Earcons.resetOverride()
++        #expect(Earcons.isEnabled == false)
++
++        Earcons.isEnabled = true
++        #expect(Earcons.isEnabled == true)
++        #expect(UserDefaults.standard.bool(forKey: Earcons.defaultsKey) == true)
++
+         Earcons.lastPlayedSound = nil
+         Earcons.playRecordStart()
+         #expect(Earcons.lastPlayedSound == .recordStart)
+ 
+-        Earcons.isEnabled = true
+-        #expect(Earcons.isEnabled == true)
++        Earcons.resetOverride()
++        UserDefaults.standard.removeObject(forKey: Earcons.defaultsKey)
+     }
+ 
+     // MARK: - VoiceOver Accessibility Announcements

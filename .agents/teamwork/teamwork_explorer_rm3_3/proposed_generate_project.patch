@@ -1,0 +1,17 @@
+--- a/scripts/generate_project.py
++++ b/scripts/generate_project.py
+@@ -30,7 +30,7 @@ shared_sources = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'MusaidiAlarm
+ widget_sources = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'MusaidiAlarmWidget').glob('*.swift'))
+ app_sources += shared_sources
+-test_sources = sorted(str(p.relative_to(ROOT)) for folder in ['MusaidiTests', 'Tests/MusaidiCoreTests'] for p in (ROOT / folder).glob('*.swift'))
++test_sources = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'MusaidiTests').glob('*.swift'))
+ app_files = [file(p, 'sourcecode.swift') for p in app_sources]
+ widget_files = [file(p, 'sourcecode.swift') for p in widget_sources]
+ shared_files = [uid('file:' + p) for p in shared_sources]
+@@ -56,7 +56,7 @@ widget_info = file('MusaidiAlarmWidget/Info.plist', 'text.plist.xml')
+ widget_group = add('widget_group', 'PBXGroup', children=widget_files + [widget_info], name='MusaidiAlarmWidget', sourceTree='<group>')
+ app_group = add('app_group', 'PBXGroup', children=app_files + [assets, info, localized_group], name='Musaidi', sourceTree='<group>')
+-test_group = add('test_group', 'PBXGroup', children=test_files, name='Tests', sourceTree='<group>')
++test_group = add('test_group', 'PBXGroup', children=test_files, name='MusaidiTests', sourceTree='<group>')
+ main_group = add('main_group', 'PBXGroup', children=[app_group, widget_group, test_group, products], sourceTree='<group>')
+ base = dict(SDKROOT='iphoneos', IPHONEOS_DEPLOYMENT_TARGET='17.0', SWIFT_VERSION='5.0', CLANG_ENABLE_MODULES='YES', CLANG_ENABLE_OBJC_ARC='YES')
