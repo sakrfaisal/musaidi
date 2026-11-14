@@ -181,6 +181,25 @@ struct SettingsView: View {
                 Label("تُحفظ التسجيلات والعناصر على جهازك.", systemImage: "iphone")
                 Label("يُرسل الصوت أو النص إلى Google Gemini لتحليله، مع وقت التسجيل والمنطقة الزمنية وأسماء المشاريع وأسلوب المساعد المختار.", systemImage: "network")
             }.font(.subheadline).listRowBackground(Theme.surface)
+
+            Section {
+                HStack {
+                    Spacer()
+                    VStack(spacing: 4) {
+                        Text("مساعدي")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.ink)
+                        Text("الإصدار \(appVersion) (\(appBuild))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("مساعدي، الإصدار \(appVersion) بناء \(appBuild)")
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
@@ -188,5 +207,13 @@ struct SettingsView: View {
         .tint(Theme.action)
         .navigationTitle("الإعدادات")
         .sheet(isPresented: $showingProjects) { ProjectsView() }
+    }
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
+    }
+
+    private var appBuild: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "7"
     }
 }

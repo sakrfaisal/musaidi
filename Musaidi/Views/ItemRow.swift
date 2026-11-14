@@ -97,22 +97,6 @@ struct ItemRow: View {
     }
 
     @ViewBuilder
-    private var shareButton: some View {
-        ShareLink(
-            item: item.formattedMarkdown,
-            subject: Text(item.title),
-            message: Text(item.title)
-        ) {
-            Label("مشاركة", systemImage: "square.and.arrow.up")
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .musaidiTouchTarget(minHeight: 44)
-        }
-        .accessibilityLabel("مشاركة \(item.title)")
-        .accessibilityHint("مشاركة تفاصيل العنصر كنص منسق بصيغة Markdown")
-    }
-
-    @ViewBuilder
     private var deleteButton: some View {
         Button("حذف", systemImage: "trash", role: .destructive) {
             confirmingDelete = true
@@ -131,7 +115,6 @@ struct ItemRow: View {
                     snoozeMenu
                 }
                 editButton
-                shareButton
                 deleteButton
             }
         } else {
@@ -143,7 +126,6 @@ struct ItemRow: View {
                         snoozeMenu
                     }
                     editButton
-                    shareButton
                     Spacer(minLength: 0)
                     deleteButton
                 }
@@ -159,7 +141,6 @@ struct ItemRow: View {
                     }
                     HStack(spacing: 14) {
                         editButton
-                        shareButton
                         Spacer(minLength: 0)
                         deleteButton
                     }
