@@ -210,7 +210,7 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
             // Reconcile pending reminders after settings changes or an interrupted edit.
             for item in try items() where item.isReady && item.kind == .reminder && item.completedAt == nil {
                 guard let due = item.due, due > Date() else { continue }
-                do { try await notifications.schedule(id: item.id, title: item.title, due: due) }
+                do { try await notifications.schedule(id: item.id, title: item.title, due: due, alertType: item.alertType) }
                 catch {
                     item.isReady = false
                     if let capture = try capture(item.id) { capture.state = .committing; capture.message = error.localizedDescription }
@@ -445,7 +445,8 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
             if showSuccess {
                 successID = id
                 Haptics.playSuccess()
-                VoiceOverAnnouncement.broadcast(draft.kind == .reminder ? "تم حفظ التذكير" : "تم الحفظ")
+                let announcement = draft.kind == .reminder ? (draft.alertType == .alarm ? "تم ضبط المنبّه" : "تم حفظ التذكير") : "تم الحفظ"
+                VoiceOverAnnouncement.broadcast(announcement)
             }
             return true
         } catch {
@@ -758,13 +759,13 @@ extension AppStore {
         defer { isAssisting = false }
         do {
             if edit.title != item.title, item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
-                try await notifications.schedule(id: item.id, title: edit.title, due: due)
+                try await notifications.schedule(id: item.id, title: edit.title, due: due, alertType: item.alertType)
             }
             item.title = edit.title; item.notes = edit.notes; item.editData = nil
             do { try persist() }
             catch {
                 if item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
-                    try? await notifications.schedule(id: item.id, title: session.baseline.title, due: due)
+                    try? await notifications.schedule(id: item.id, title: session.baseline.title, due: due, alertType: item.alertType)
                 }
                 throw error
             }

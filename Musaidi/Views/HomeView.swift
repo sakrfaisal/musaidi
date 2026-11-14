@@ -124,7 +124,8 @@ struct HomeView: View {
 
                 if let result {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label(result.kind == .reminder ? "تم الحفظ وجدولة الإشعار" : "تم الحفظ", systemImage: "checkmark.circle.fill")
+                        let saveMessage = result.kind == .reminder ? (result.alertType == .alarm ? "تم الحفظ وضبط المنبّه" : "تم الحفظ وجدولة الإشعار") : "تم الحفظ"
+                        Label(saveMessage, systemImage: "checkmark.circle.fill")
                             .font(.headline).foregroundStyle(Theme.success)
                         ItemSummary(item: result)
                         resultActionLayout {

@@ -56,20 +56,27 @@ enum CaptureState: String {
     var notes: String?
     var editData: Data?
     var audioFilename: String? = nil
+    var alertTypeRaw: String? = nil
 
     var kind: ItemKind { ItemKind(rawValue: kindRaw) ?? .note }
+    var alertType: AlertType {
+        get { AlertType(rawValue: alertTypeRaw ?? "") ?? .notification }
+        set { alertTypeRaw = newValue.rawValue }
+    }
     var draft: ItemDraft {
-        ItemDraft(transcript: transcript, kind: kind, title: title, project: project, due: due, notes: notes)
+        ItemDraft(transcript: transcript, kind: kind, title: title, project: project, due: due, notes: notes, alertType: alertType)
     }
     init(id: UUID, draft: ItemDraft, createdAt: Date = Date(), audioFilename: String? = nil) {
         self.id = id; self.createdAt = createdAt; self.transcript = draft.transcript
         self.kindRaw = draft.kind.rawValue; self.title = draft.title; self.project = draft.project
         self.due = draft.due; self.isReady = false; self.notes = draft.notes
         self.audioFilename = audioFilename
+        self.alertTypeRaw = draft.alertType.rawValue
     }
     func apply(_ draft: ItemDraft) {
         transcript = draft.transcript; kindRaw = draft.kind.rawValue; title = draft.title
         project = draft.project; due = draft.due; notes = draft.notes
+        alertTypeRaw = draft.alertType.rawValue
     }
 
     /// Structured summary or bullet list for display.
@@ -102,7 +109,8 @@ extension SavedItem {
         var lines: [String] = []
         lines.append("# \(title)")
         lines.append("")
-        lines.append("- **النوع:** \(kind.label)")
+        let typeLabel = (kind == .reminder && alertType == .alarm) ? "منبّه" : kind.label
+        lines.append("- **النوع:** \(typeLabel)")
         if let project = project?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty {
             lines.append("- **المشروع:** \(project)")
         }

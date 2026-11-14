@@ -79,6 +79,40 @@ import Testing
         let proposal = try Proposal.decode(json(["type": "note", "project": NSNull(), "due": NSNull()]))
         #expect(try Proposal.decode(JSONEncoder().encode(proposal)) == proposal)
     }
+    @Test func testAlarmDetectionFromVoiceTranscript() throws {
+        let alarmTranscripts = [
+            "نبهني الساعة سبع الصباح للمستشفى",
+            "صحني بعد نص ساعة",
+            "حط منبه قبل الاجتماع بربع ساعة",
+            "ابي منبه لصلاة الفجر",
+            "منبه 6:00 صباحاً"
+        ]
+        for text in alarmTranscripts {
+            let proposal = Proposal(transcript: text, type: .reminder, title: "عنوان", project: nil, due: "2030-01-04T07:00:00+03:00", confidence: 0.95, question: nil)
+            let assessment = try ProposalValidator.assess(proposal, projects: [], now: now)
+            #expect(assessment.draft.alertType == .alarm, "Expected .alarm for: \(text)")
+        }
+
+        let reminderTranscripts = [
+            "ذكرني أشتري حليب بعد الدوام",
+            "تذكير بموعد السيارة",
+            "لا تحط منبه بس ذكرني إذا وصلت"
+        ]
+        for text in reminderTranscripts {
+            let proposal = Proposal(transcript: text, type: .reminder, title: "عنوان", project: nil, due: "2030-01-04T17:00:00+03:00", confidence: 0.95, question: nil)
+            let assessment = try ProposalValidator.assess(proposal, projects: [], now: now)
+            #expect(assessment.draft.alertType == .notification, "Expected .notification for: \(text)")
+        }
+    }
+    @Test func testExplicitAlertTypeDecoding() throws {
+        let alarmJSON = try json(["alertType": "alarm"])
+        let alarmProposal = try Proposal.decode(alarmJSON)
+        #expect(alarmProposal.alertType == .alarm)
+
+        let notifJSON = try json(["alertType": "notification"])
+        let notifProposal = try Proposal.decode(notifJSON)
+        #expect(notifProposal.alertType == .notification)
+    }
 }
 
 @Suite struct DateBoundaryRegressionTests {

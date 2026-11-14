@@ -15,6 +15,7 @@ struct ItemEditor: View {
     @State private var transcript: String
     @State private var notes: String
     @State private var kind: ItemKind
+    @State private var alertType: AlertType
     @State private var project: String
     @State private var due: Date
     @State private var dateConfirmed: Bool
@@ -30,7 +31,8 @@ struct ItemEditor: View {
             title: title,
             project: project.isEmpty ? nil : project,
             due: kind == .reminder && dateConfirmed ? due : nil,
-            notes: notes.trimmed.isEmpty ? nil : notes.trimmed
+            notes: notes.trimmed.isEmpty ? nil : notes.trimmed,
+            alertType: kind == .reminder ? alertType : .notification
         )
     }
     private var hasChanges: Bool { currentDraft != initialDraft }
@@ -45,7 +47,8 @@ struct ItemEditor: View {
         self.id = id; _questions = State(initialValue: questions); self.suggestedProject = draft.project
         _title = State(initialValue: draft.title); _transcript = State(initialValue: draft.transcript)
         _notes = State(initialValue: draft.notes ?? "")
-        _kind = State(initialValue: draft.kind); _project = State(initialValue: draft.project ?? "")
+        _kind = State(initialValue: draft.kind); _alertType = State(initialValue: draft.alertType)
+        _project = State(initialValue: draft.project ?? "")
         let futureDue = draft.due.flatMap { $0 > Date() ? $0 : nil }
         let initialDue = futureDue ?? Date().addingTimeInterval(3600)
         _due = State(initialValue: initialDue)
@@ -55,7 +58,8 @@ struct ItemEditor: View {
             title: draft.title,
             project: draft.project,
             due: draft.kind == .reminder ? futureDue : nil,
-            notes: draft.notes
+            notes: draft.notes,
+            alertType: draft.alertType
         )
         _dateConfirmed = State(initialValue: futureDue != nil)
     }
@@ -140,6 +144,13 @@ struct ItemEditor: View {
 
                 if kind == .reminder {
                     Section {
+                        Picker("طريقة التنبيه", selection: $alertType) {
+                            Label("منبّه", systemImage: "alarm").tag(AlertType.alarm)
+                            Label("إشعار", systemImage: "bell").tag(AlertType.notification)
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+
                         DatePicker("الموعد", selection: $due, in: Date()..., displayedComponents: [.date, .hourAndMinute])
                             .labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityLabel("موعد التذكير")
@@ -215,7 +226,8 @@ struct ItemEditor: View {
                                 title: title.trimmed,
                                 project: project.isEmpty ? nil : project,
                                 due: kind == .reminder ? due : nil,
-                                notes: notes.trimmed.isEmpty ? nil : notes.trimmed
+                                notes: notes.trimmed.isEmpty ? nil : notes.trimmed,
+                                alertType: kind == .reminder ? alertType : .notification
                             )
                             if await store.save(id: id, draft: draft) {
                                 dismiss()

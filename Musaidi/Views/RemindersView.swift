@@ -3,11 +3,19 @@ import SwiftData
 import MusaidiCore
 
 struct RemindersView: View {
+    enum AlertFilter: String, CaseIterable, Identifiable {
+        case all = "الكل"
+        case reminders = "التذكيرات"
+        case alarms = "المنبّهات"
+        var id: String { rawValue }
+    }
+
     @Environment(AppStore.self) private var store
     @Query(sort: \SavedItem.due) private var items: [SavedItem]
     @Query(sort: \Project.name) private var projects: [Project]
 
     @State private var finished = false
+    @State private var alertFilter: AlertFilter = .all
     @State private var searchText = ""
     @State private var selectedProject: String? = nil
     @State private var itemToDelete: SavedItem?
@@ -24,6 +32,14 @@ struct RemindersView: View {
             guard item.isReady, item.kind == .reminder, item.due != nil else { return false }
             let ended = item.completedAt != nil
             guard ended == finished else { return false }
+
+            switch alertFilter {
+            case .all: break
+            case .reminders:
+                guard item.alertType == .notification else { return false }
+            case .alarms:
+                guard item.alertType == .alarm else { return false }
+            }
 
             if let selectedProject {
                 if selectedProject.isEmpty {
@@ -57,7 +73,16 @@ struct RemindersView: View {
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 2, trailing: 0))
+
+                Picker("نوع التنبيه", selection: $alertFilter) {
+                    ForEach(AlertFilter.allCases) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
 
                 if !projects.isEmpty {
                     ProjectFilterBar(projects: projects, selectedProject: $selectedProject)

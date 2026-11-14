@@ -10,6 +10,16 @@ public enum ItemKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum AlertType: String, Codable, CaseIterable, Sendable {
+    case notification, alarm
+    public var label: String {
+        switch self { case .notification: return "إشعار"; case .alarm: return "منبه" }
+    }
+    public var symbol: String {
+        switch self { case .notification: return "bell"; case .alarm: return "alarm" }
+    }
+}
+
 public enum InputError: Error, LocalizedError, Equatable {
     case multipleItems, invalidJSON, invalidDate, invalidFields, missingKey, emptyResponse
     public var errorDescription: String? {
@@ -33,6 +43,7 @@ public struct Proposal: Codable, Equatable, Sendable {
     public let due: String?
     public let confidence: Double
     public let question: String?
+    public let alertType: AlertType?
     public static let multipleMarker = "MULTIPLE_ITEMS"
     public static let multipleMessage = "فيه أكثر من عنصر، سجّل كل واحد لحاله"
     public var hasMultipleItems: Bool {
@@ -41,12 +52,13 @@ public struct Proposal: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case transcript, type, title, notes, project, due, confidence, question
+        case transcript, type, title, notes, project, due, confidence, question, alertType
     }
 
-    public init(transcript: String, type: ItemKind, title: String, notes: String? = nil, project: String?, due: String?, confidence: Double, question: String?) {
+    public init(transcript: String, type: ItemKind, title: String, notes: String? = nil, project: String?, due: String?, confidence: Double, question: String?, alertType: AlertType? = nil) {
         self.transcript = transcript; self.type = type; self.title = title; self.notes = notes
         self.project = project; self.due = due; self.confidence = confidence; self.question = question
+        self.alertType = alertType
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +71,7 @@ public struct Proposal: Codable, Equatable, Sendable {
         due = try container.decodeIfPresent(String.self, forKey: .due)
         confidence = try container.decode(Double.self, forKey: .confidence)
         question = try container.decodeIfPresent(String.self, forKey: .question)
+        alertType = try container.decodeIfPresent(AlertType.self, forKey: .alertType)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -73,6 +86,9 @@ public struct Proposal: Codable, Equatable, Sendable {
         try container.encode(due, forKey: .due)
         try container.encode(confidence, forKey: .confidence)
         try container.encode(question, forKey: .question)
+        if let alertType {
+            try container.encode(alertType, forKey: .alertType)
+        }
     }
 
     /// Strict boundary: a single object, all required fields present, no wrappers or extra fields.
@@ -82,7 +98,7 @@ public struct Proposal: Codable, Equatable, Sendable {
         guard let object = value as? [String: Any] else { throw InputError.invalidJSON }
         if object["items"] is [Any] { throw InputError.multipleItems }
         let requiredKeys: Set<String> = ["transcript", "type", "title", "project", "due", "confidence", "question"]
-        let allowedKeys: Set<String> = requiredKeys.union(["notes"])
+        let allowedKeys: Set<String> = requiredKeys.union(["notes", "alertType"])
         guard requiredKeys.isSubset(of: object.keys) && object.keys.allSatisfy({ allowedKeys.contains($0) }) else {
             throw InputError.invalidJSON
         }
@@ -106,9 +122,11 @@ public struct ItemDraft: Codable, Equatable, Sendable {
     public var project: String?
     public var due: Date?
     public var notes: String?
-    public init(transcript: String, kind: ItemKind, title: String, project: String?, due: Date?, notes: String? = nil) {
+    public var alertType: AlertType
+    public init(transcript: String, kind: ItemKind, title: String, project: String?, due: Date?, notes: String? = nil, alertType: AlertType = .notification) {
         self.transcript = transcript; self.kind = kind; self.title = title
         self.project = project; self.due = due; self.notes = notes
+        self.alertType = alertType
     }
 }
 
@@ -162,12 +180,29 @@ public struct ProposalAssessment: Sendable {
 
 public enum ProposalValidator {
     public static let automaticConfidence = 0.85
+
+    public static func detectAlertType(from transcript: String, explicit: AlertType? = nil) -> AlertType {
+        if let explicit { return explicit }
+        let text = transcript.normalizedArabicForSearch()
+        let alarmPattern = #"(?:^|\s)(?:نبهني|صحني|حط منبه|ابي منبه|سوي منبه|اعمل منبه|منبه|المنبه|alarm)(?:\s|$)"#
+        if text.range(of: alarmPattern, options: .regularExpression) != nil {
+            let negative = #"(?:لا\s+تحط\s+منبه|بدون\s+منبه|مو\s+منبه|مش\s+منبه|لا\s+تنبهني)"#
+            if text.range(of: negative, options: .regularExpression) == nil {
+                return .alarm
+            }
+        }
+        return .notification
+    }
+
     public static func assess(_ proposal: Proposal, projects: [String], now: Date) throws -> ProposalAssessment {
         if proposal.hasMultipleItems { throw InputError.multipleItems }
         var questions: [String] = []
         let due = proposal.due.flatMap(parseDate)
+        let resolvedAlertType = proposal.type == .reminder
+            ? detectAlertType(from: proposal.transcript, explicit: proposal.alertType)
+            : .notification
         if proposal.type == .reminder, due == nil || due! <= now {
-            questions.append("متى أذكّرك؟ اختر وقتًا في المستقبل.")
+            questions.append(resolvedAlertType == .alarm ? "متى أضبط المنبّه؟ اختر وقتًا في المستقبل." : "متى أذكّرك؟ اختر وقتًا في المستقبل.")
         }
         if proposal.type != .reminder, proposal.due != nil {
             questions.append("هل تقصد تذكيرًا أم تحفظها بدون موعد؟")
@@ -187,7 +222,8 @@ public enum ProposalValidator {
                 title: proposal.title.trimmed,
                 project: project,
                 due: proposal.type == .reminder ? due : nil,
-                notes: proposal.notes?.trimmed.isEmpty == true ? nil : proposal.notes?.trimmed
+                notes: proposal.notes?.trimmed.isEmpty == true ? nil : proposal.notes?.trimmed,
+                alertType: resolvedAlertType
             ),
             questions: questions
         )

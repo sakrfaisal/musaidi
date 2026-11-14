@@ -97,7 +97,8 @@ struct ItemSummary: View {
     }
 
     private var metadataSummary: String {
-        var parts = [item.kind.label]
+        let typeLabel = (item.kind == .reminder && item.alertType == .alarm) ? "منبّه" : item.kind.label
+        var parts = [typeLabel]
         if let project = item.project { parts.append(project) }
         if item.completedAt != nil { parts.append("مكتمل") }
         return parts.joined(separator: " · ")
@@ -105,7 +106,7 @@ struct ItemSummary: View {
 
     var body: some View {
         summaryLayout {
-            Image(systemName: item.kind.symbol)
+            Image(systemName: item.kind == .reminder && item.alertType == .alarm ? "alarm" : item.kind.symbol)
                 .foregroundStyle(Theme.blue)
                 .font(.title3)
                 .frame(width: iconBoxSize, height: iconBoxSize)

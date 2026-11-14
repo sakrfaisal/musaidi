@@ -1,13 +1,18 @@
+import AlarmKit
 import Foundation
 import UserNotifications
 import MusaidiCore
+import SwiftUI
 
 enum NotificationError: Error, LocalizedError, Equatable {
-    case denied, capacity
+    case denied, capacity, alarmDenied, alarmCapacity, alarmUnavailable
     var errorDescription: String? {
         switch self {
         case .denied: return "فعّل إشعارات مساعدي من الإعدادات، ثم اضغط إتمام الحفظ. لم يكتمل حفظ التذكير."
         case .capacity: return "وصلت إلى حد 60 تذكيرًا مجدولًا. أكمل أو احذف تذكيرًا ثم أعد المحاولة."
+        case .alarmDenied: return "لم يُمنح إذن المنبّهات. فعّله من إعدادات مساعدي ثم أعد المحاولة."
+        case .alarmCapacity: return "وصل النظام إلى حد المنبّهات المسموح. ألغِ منبّهًا ثم أعد المحاولة."
+        case .alarmUnavailable: return "ميزة المنبّهات تتطلب نظام iOS 26 أو أحدث."
         }
     }
 }
@@ -72,8 +77,28 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
         center.setNotificationCategories([reminderCategory])
     }
 
-    func schedule(id: UUID, title: String, due: Date) async throws {
+    func schedule(id: UUID, title: String, due: Date, alertType: AlertType) async throws {
         guard due > Date() else { throw InputError.invalidDate }
+        if alertType == .alarm {
+            if #available(iOS 26.0, *) {
+                try await scheduleAlarm(id: id, title: title, due: due)
+                center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
+                return
+            } else {
+                throw NotificationError.alarmUnavailable
+            }
+        }
+        if #available(iOS 26.0, *) {
+            cancelAlarm(id: id)
+        }
+        try await scheduleNotification(id: id, title: title, due: due)
+    }
+
+    func schedule(id: UUID, title: String, due: Date) async throws {
+        try await schedule(id: id, title: title, due: due, alertType: .notification)
+    }
+
+    private func scheduleNotification(id: UUID, title: String, due: Date) async throws {
         center.removeAllDeliveredNotifications()
         var status = await center.authorizationStatus()
         if status == .notDetermined {
@@ -106,6 +131,9 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
     func cancel(id: UUID) {
         center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
         center.removeDeliveredNotifications(withIdentifiers: [id.uuidString])
+        if #available(iOS 26.0, *) {
+            cancelAlarm(id: id)
+        }
     }
 
     func reconcile(keeping ids: Set<UUID>) async {
@@ -151,6 +179,49 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
         Task { @MainActor in
             await self.handleAction(identifier: itemIdentifier, actionIdentifier: actionIdentifier)
             completionHandler()
+        }
+    }
+}
+
+// MARK: - AlarmKit Integration
+
+@available(iOS 26.0, *)
+extension NotificationService {
+    func scheduleAlarm(id: UUID, title: String, due: Date) async throws {
+        let manager = AlarmManager.shared
+        if manager.authorizationState == .notDetermined {
+            _ = try await manager.requestAuthorization()
+        }
+        guard manager.authorizationState == .authorized else {
+            throw NotificationError.alarmDenied
+        }
+        let snooze = AlarmButton(text: "غفوة 5 دقائق", textColor: .white, systemImageName: "zzz")
+        let alertTitle = LocalizedStringResource(String.LocalizationValue(title))
+        let alert: AlarmPresentation.Alert
+        if #available(iOS 26.1, *) {
+            alert = .init(title: alertTitle, secondaryButton: snooze, secondaryButtonBehavior: .countdown)
+        } else {
+            alert = .init(title: alertTitle,
+                          stopButton: .init(text: "إيقاف", textColor: .white, systemImageName: "stop.circle"),
+                          secondaryButton: snooze, secondaryButtonBehavior: .countdown)
+        }
+        let attributes = AlarmAttributes(
+            presentation: AlarmPresentation(alert: alert, countdown: .init(title: "غفوة · مساعدي")),
+            metadata: MusaidiAlarmMetadata(title: title), tintColor: Color.blue)
+        let configuration = AlarmManager.AlarmConfiguration(
+            countdownDuration: Alarm.CountdownDuration(preAlert: nil, postAlert: 300),
+            schedule: .fixed(due), attributes: attributes, sound: .default)
+        do {
+            _ = try await manager.schedule(id: id, configuration: configuration)
+        } catch AlarmManager.AlarmError.maximumLimitReached {
+            throw NotificationError.alarmCapacity
+        }
+    }
+
+    func cancelAlarm(id: UUID) {
+        let manager = AlarmManager.shared
+        if (try? manager.alarms.contains(where: { $0.id == id })) == true {
+            try? manager.cancel(id: id)
         }
     }
 }
