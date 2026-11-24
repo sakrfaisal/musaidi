@@ -6,266 +6,118 @@ struct ItemRow: View {
     @Environment(AppStore.self) private var store
     let item: SavedItem
     var onSelect: (() -> Void)? = nil
-
     @State private var editing = false
     @State private var confirmingDelete = false
     @State private var snoozingCustom = false
     @State private var playbackError: String?
-    @State private var hasAudio: Bool = false
-
-    private var isPlaying: Bool {
-        store.playback.isPlaying(id: item.id)
-    }
-
-    // MARK: - Action Buttons
-
-    @ViewBuilder
-    private var completeButton: some View {
-        Button {
-            store.complete(item)
-        } label: {
-            Label("إكمال", systemImage: "checkmark.circle")
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .musaidiTouchTarget(minHeight: 44)
-        .accessibilityLabel("إكمال \(item.title)")
-    }
-
-    @ViewBuilder
-    private var snoozeMenu: some View {
-        Menu {
-            Button {
-                snooze(to: QuickSnooze.plusOneHour())
-            } label: {
-                Label("بعد ساعة", systemImage: "hourglass")
-            }
-            .accessibilityLabel("تأجيل بعد ساعة")
-
-            if let tonight = QuickSnooze.tonight8PM() {
-                Button {
-                    snooze(to: tonight)
-                } label: {
-                    Label("مساء اليوم (٨ م)", systemImage: "moon")
-                }
-                .accessibilityLabel("تأجيل إلى مساء اليوم، الساعة الثامنة مساءً")
-            } else {
-                Button {
-                    snooze(to: QuickSnooze.next8PM())
-                } label: {
-                    Label("مساء الغد (٨ م)", systemImage: "moon")
-                }
-                .accessibilityLabel("تأجيل إلى مساء الغد، الساعة الثامنة مساءً")
-            }
-
-            Button {
-                snooze(to: QuickSnooze.tomorrow9AM())
-            } label: {
-                Label("صباح الغد (٩ ص)", systemImage: "sun.max")
-            }
-            .accessibilityLabel("تأجيل إلى صباح الغد، الساعة التاسعة صباحًا")
-
-            Divider()
-
-            Button {
-                snoozingCustom = true
-            } label: {
-                Label("تاريخ مخصص...", systemImage: "calendar")
-            }
-            .accessibilityLabel("اختيار تاريخ ووقت مخصص")
-        } label: {
-            Label("تأجيل", systemImage: "clock.arrow.circlepath")
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .musaidiTouchTarget(minHeight: 44)
-        }
-        .accessibilityLabel("تأجيل")
-        .accessibilityHint("يعرض خيارات التأجيل السريع أو تحديد موعد مخصص")
-    }
-
-    @ViewBuilder
-    private var editButton: some View {
-        Button {
-            editing = true
-        } label: {
-            Label("تعديل", systemImage: "pencil")
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .musaidiTouchTarget(minHeight: 44)
-        .accessibilityLabel("تعديل \(item.title)")
-    }
-
-    @ViewBuilder
-    private var deleteButton: some View {
-        Button("حذف", systemImage: "trash", role: .destructive) {
-            confirmingDelete = true
-        }
-        .labelStyle(.iconOnly)
-        .musaidiTouchTarget(minSize: 44)
-        .accessibilityLabel("حذف \(item.title)")
-    }
-
-    @ViewBuilder
-    private var actionsSection: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 10) {
-                if item.kind == .reminder && item.completedAt == nil {
-                    completeButton
-                    snoozeMenu
-                }
-                editButton
-                deleteButton
-            }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                // Wide layout (iPad, Mac, landscape)
-                HStack(spacing: 14) {
-                    if item.kind == .reminder && item.completedAt == nil {
-                        completeButton
-                        snoozeMenu
-                    }
-                    editButton
-                    Spacer(minLength: 0)
-                    deleteButton
-                }
-
-                // Compact layout (iPhone portrait)
-                VStack(alignment: .leading, spacing: 8) {
-                    if item.kind == .reminder && item.completedAt == nil {
-                        HStack(spacing: 14) {
-                            completeButton
-                            snoozeMenu
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    HStack(spacing: 14) {
-                        editButton
-                        Spacer(minLength: 0)
-                        deleteButton
-                    }
-                }
-            }
-        }
-    }
+    @State private var hasAudio = false
+    private var isPlaying: Bool { store.playback.isPlaying(id: item.id) }
+    private var canComplete: Bool { item.kind == .reminder && item.completedAt == nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                onSelect?()
-            } label: {
-                ItemSummary(item: item)
-                    .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 4) {
+                if canComplete && !dynamicTypeSize.isAccessibilitySize { completeButton }
+                Button { onSelect?() } label: {
+                    ItemSummary(item: item, showsChevron: false).contentShape(Rectangle())
+                }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    if canComplete { snoozeMenu }
+                    moreMenu
+                }
             }
-            .buttonStyle(.plain)
-
-            if hasAudio {
-                audioPlaybackSection
+            if dynamicTypeSize.isAccessibilitySize {
+                HStack {
+                    if canComplete { completeButton; snoozeMenu }
+                    moreMenu
+                    Spacer(minLength: 0)
+                }
             }
-
-            if let playbackError {
-                Text(playbackError)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-
-            actionsSection
-                .font(.subheadline)
-                .buttonStyle(.borderless)
-                .disabled(store.isBusy)
+            if isPlaying { audioPlaybackSection }
+            if let playbackError { Text(playbackError).font(.footnote).foregroundStyle(Theme.danger) }
         }
-        .onAppear {
-            hasAudio = store.hasAudio(id: item.id)
-        }
+        .padding(.vertical, 4)
+        .onAppear { hasAudio = store.hasAudio(id: item.id) }
         .sheet(isPresented: $editing) { ItemEditor(id: item.id, draft: item.draft) }
-        .sheet(isPresented: $snoozingCustom) {
-            CustomSnoozeSheet(item: item)
-        }
+        .sheet(isPresented: $snoozingCustom) { CustomSnoozeSheet(item: item) }
         .confirmationDialog("حذف «\(item.title)»؟", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("حذف العنصر والتسجيل", role: .destructive) {
-                if store.playback.isPlaying(id: item.id) {
-                    store.playback.stop()
-                }
+                if isPlaying { store.playback.stop() }
                 store.deleteCapture(id: item.id)
             }
             Button("إلغاء", role: .cancel) {}
-        } message: { Text("سيُلغى إشعار التذكير ويُحذف التسجيل المحلي المرتبط به.") }
-        .onDisappear {
-            if store.playback.isPlaying(id: item.id) {
-                store.playback.stop()
-            }
-        }
+        } message: { Text("سيُلغى تنبيه التذكير ويُحذف التسجيل عندما لا يرتبط بعناصر أخرى.") }
+        .onDisappear { if isPlaying { store.playback.stop() } }
     }
 
-    // MARK: - Audio Playback Section
+    private var completeButton: some View {
+        Button { store.complete(item) } label: {
+            Image(systemName: "circle").font(.system(size: 22, weight: .light))
+                .foregroundStyle(Theme.secondaryInk).frame(minWidth: 44, minHeight: 44)
+        }.buttonStyle(.borderless).disabled(store.isBusy)
+            .accessibilityLabel("إكمال \(item.title)")
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button("تعديل", systemImage: "pencil") { editing = true }
+            if hasAudio {
+                Button(isPlaying ? "إيقاف الصوت" : "استماع للتسجيل", systemImage: isPlaying ? "stop.fill" : "play.fill") {
+                    togglePlayback()
+                }
+                Picker("سرعة التشغيل", selection: Binding(
+                    get: { store.playback.playbackRate },
+                    set: { store.playback.setRate($0); Haptics.playSelection() }
+                )) {
+                    ForEach(PlaybackRate.allCases) { rate in Text(rate.label).tag(rate) }
+                }
+            }
+            Button("حذف", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+        } label: {
+            Image(systemName: "ellipsis").font(.body).foregroundStyle(Theme.secondaryInk)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.disabled(store.isBusy).accessibilityLabel("خيارات \(item.title)")
+    }
+
+    private var snoozeMenu: some View {
+        Menu {
+            Button("بعد ساعة", systemImage: "hourglass") { snooze(to: QuickSnooze.plusOneHour()) }
+            if let tonight = QuickSnooze.tonight8PM() {
+                Button("مساء اليوم (8 م)", systemImage: "moon") { snooze(to: tonight) }
+            } else {
+                Button("مساء الغد (8 م)", systemImage: "moon") { snooze(to: QuickSnooze.next8PM()) }
+            }
+            Button("صباح الغد (9 ص)", systemImage: "sun.max") { snooze(to: QuickSnooze.tomorrow9AM()) }
+            Divider()
+            Button("تاريخ مخصص…", systemImage: "calendar") { snoozingCustom = true }
+        } label: {
+            Image(systemName: "clock.arrow.circlepath").font(.body).foregroundStyle(Theme.action)
+                .frame(minWidth: 44, minHeight: 44)
+        }.disabled(store.isBusy).accessibilityLabel("تأجيل \(item.title)")
+            .accessibilityHint("بعد ساعة أو مساءً أو صباح الغد أو موعد مخصص")
+    }
 
     private var audioPlaybackSection: some View {
         HStack(spacing: 8) {
-            // Play / Pause Button
-            Button {
-                togglePlayback()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isPlaying ? "stop.fill" : "play.fill")
-                        .font(.caption.bold())
-                    Text(isPlaying ? "إيقاف الصوت" : "استماع للتسجيل")
-                        .font(.subheadline.weight(.medium))
-                }
-                .foregroundStyle(isPlaying ? Theme.warning : Theme.action)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    (isPlaying ? Theme.warning : Theme.action).opacity(0.12),
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-            .musaidiTouchTarget(minHeight: 44)
-            .accessibilityLabel(isPlaying ? "إيقاف التسجيل الصوتي" : "تشغيل التسجيل الصوتي")
-            .accessibilityHint(isPlaying ? "يوقف تشغيل الصوت الحالي" : "يشغل التسجيل الصوتي المحفوظ لهذا العنصر")
-
-            // Speed Control Menu & Cycle Button
+            Button(action: togglePlayback) {
+                Label("إيقاف الصوت", systemImage: "stop.fill").font(.subheadline)
+            }.musaidiTouchTarget(minHeight: 44)
             Menu {
                 Picker("سرعة التشغيل", selection: Binding(
-                    get: { store.playback.playbackRate },
-                    set: { newRate in
-                        store.playback.setRate(newRate)
-                        Haptics.playSelection()
-                        VoiceOverAnnouncement.broadcast(newRate.voiceOverLabel)
-                    }
+                    get: { store.playback.playbackRate }, set: { store.playback.setRate($0); Haptics.playSelection() }
                 )) {
-                    ForEach(PlaybackRate.allCases) { rate in
-                        Text(rate.label).tag(rate)
-                    }
+                    ForEach(PlaybackRate.allCases) { rate in Text(rate.label).tag(rate) }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Text(store.playback.playbackRate.label)
-                        .font(.caption.bold())
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Theme.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
+                Text(store.playback.playbackRate.label).font(.subheadline.monospacedDigit()).musaidiTouchTarget(minSize: 44)
             } primaryAction: {
-                let nextRate = store.playback.cycleRate()
+                let rate = store.playback.cycleRate()
                 Haptics.playSelection()
-                VoiceOverAnnouncement.broadcast(nextRate.voiceOverLabel)
-            }
-            .buttonStyle(.plain)
-            .musaidiTouchTarget(minSize: 44)
-            .accessibilityLabel("سرعة التشغيل: \(store.playback.playbackRate.label)")
-            .accessibilityHint("اضغط للتبديل بين السرعات، أو اضغط مطولاً لاختيار سرعة محددة")
-
+                VoiceOverAnnouncement.broadcast(rate.voiceOverLabel)
+            }.accessibilityLabel("سرعة التشغيل: \(store.playback.playbackRate.label)")
             Spacer(minLength: 0)
-        }
-        .padding(.vertical, 2)
+        }.foregroundStyle(Theme.action).buttonStyle(.borderless)
     }
-
-    // MARK: - Actions
 
     private func togglePlayback() {
         playbackError = nil

@@ -7,7 +7,7 @@ struct LibraryView: View {
     @Query(sort: \SavedItem.createdAt, order: .reverse) private var items: [SavedItem]
     @Query(sort: \Project.name) private var projects: [Project]
 
-    @State private var kind: ItemKind = .idea
+    @State private var kind: ItemKind? = nil
     @State private var searchText = ""
     @State private var selectedProject: String? = nil
     @State private var itemToDelete: SavedItem?
@@ -21,7 +21,8 @@ struct LibraryView: View {
 
     private var filtered: [SavedItem] {
         items.filter { item in
-            guard item.isReady, item.kind == kind else { return false }
+            guard item.isReady else { return false }
+            if let kind, item.kind != kind { return false }
 
             if let selectedProject {
                 if selectedProject.isEmpty {
@@ -49,8 +50,9 @@ struct LibraryView: View {
 
         List {
             Picker("عرض", selection: $kind) {
-                Text("الأفكار").tag(ItemKind.idea)
-                Text("الملاحظات").tag(ItemKind.note)
+                Text("الكل").tag(Optional<ItemKind>.none)
+                Text("أفكار").tag(Optional(ItemKind.idea))
+                Text("ملاحظات").tag(Optional(ItemKind.note))
             }
             .pickerStyle(.segmented)
             .listRowBackground(Color.clear)
@@ -71,39 +73,47 @@ struct LibraryView: View {
                     .listRowSeparator(.hidden)
                 } else {
                     EmptyState(
-                        title: kind == .idea ? "مساحة لأفكارك" : "ملاحظاتك في مكان واحد",
+                        title: kind == .idea ? "مساحة لأفكارك" : "أفكارك وملاحظاتك في مكان واحد",
                         message: selectedProject != nil
                             ? "لا توجد عناصر لهذا المشروع في هذا القسم."
-                            : "أضف عنصرًا من الرئيسية، ثم اربطه بمشروع إذا أحببت.",
-                        symbol: kind.symbol
+                            : "أضف عنصرًا من تبويب الآن، ثم اربطه بمشروع إذا أحببت.",
+                        symbol: kind?.symbol ?? "books.vertical"
                     )
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
             } else {
                 if let unassigned = grouped[""], !unassigned.isEmpty {
-                    Section("بدون مشروع") {
+                    Section {
                         ForEach(unassigned) { item in
                             libraryRow(for: item)
                         }
-                    }
+                    } header: {
+                Text("بدون مشروع").foregroundStyle(Theme.secondaryInk)
+            }
                 }
 
                 ForEach(groups, id: \.self) { group in
                     if let groupItems = grouped[group], !groupItems.isEmpty {
-                        Section(group) {
+                        Section {
                             ForEach(groupItems) { item in
                                 libraryRow(for: item)
                             }
-                        }
+                        } header: {
+                Text(group).foregroundStyle(Theme.secondaryInk)
+            }
                     }
                 }
             }
         }
+        .listStyle(.plain)
+        .headerProminence(.increased)
+        .textCase(nil)
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .listRowSeparatorTint(Theme.border)
-        .navigationTitle("الأفكار والملاحظات")
+        .navigationTitle("المكتبة")
+        .toolbarBackground(Theme.background, for: .navigationBar)
         .searchable(
             text: $searchText,
             placement: .navigationBarDrawer(displayMode: .automatic),
@@ -135,7 +145,8 @@ struct LibraryView: View {
         ItemRow(item: item, onSelect: {
             selectedItemForDetail = item
         })
-            .listRowBackground(Theme.surface)
+            .listRowBackground(Theme.background)
+            .listRowInsets(Theme.rowInsets)
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                 Button {
                     editingItem = item

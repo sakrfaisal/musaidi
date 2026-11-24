@@ -1,3 +1,7 @@
+# Design workflow
+
+- Before building or changing UI, read `DESIGN.md` for the user's approved design rules and the boundary between exploration and implementation.
+
 # Local machine constraints
 
 - The user's Mac is an Apple M1 with **8 GB RAM**. Keep CPU and memory use modest.

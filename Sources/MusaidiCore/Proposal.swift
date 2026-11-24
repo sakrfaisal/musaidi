@@ -128,6 +128,18 @@ public struct ItemDraft: Codable, Equatable, Sendable {
         self.project = project; self.due = due; self.notes = notes
         self.alertType = alertType
     }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        transcript = try fields.decode(String.self, forKey: .transcript)
+        kind = try fields.decode(ItemKind.self, forKey: .kind)
+        title = try fields.decode(String.self, forKey: .title)
+        project = try fields.decodeIfPresent(String.self, forKey: .project)
+        due = try fields.decodeIfPresent(Date.self, forKey: .due)
+        notes = try fields.decodeIfPresent(String.self, forKey: .notes)
+        // Only pre-AlarmKit drafts omit this field. Reject malformed explicit values.
+        alertType = fields.contains(.alertType) ? try fields.decode(AlertType.self, forKey: .alertType) : .notification
+    }
 }
 
 extension ItemDraft {

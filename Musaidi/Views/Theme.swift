@@ -2,25 +2,18 @@ import SwiftUI
 import UIKit
 import MusaidiCore
 
-// MARK: - Dynamic Color Extensions
-
 extension Color {
-    /// Returns an adaptive Color that dynamically switches between light and dark appearances.
     static func adaptive(light: Color, dark: Color) -> Color {
         Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light)
         })
     }
 
-    /// Returns an adaptive Color constructed from 24-bit RGB hexadecimal integers.
     static func adaptive(light: UInt32, dark: UInt32) -> Color {
         func uiColor(_ hex: UInt32) -> UIColor {
-            UIColor(
-                red: CGFloat((hex >> 16) & 255) / 255.0,
-                green: CGFloat((hex >> 8) & 255) / 255.0,
-                blue: CGFloat(hex & 255) / 255.0,
-                alpha: 1.0
-            )
+            UIColor(red: CGFloat((hex >> 16) & 255) / 255,
+                    green: CGFloat((hex >> 8) & 255) / 255,
+                    blue: CGFloat(hex & 255) / 255, alpha: 1)
         }
         return Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark ? uiColor(dark) : uiColor(light)
@@ -28,49 +21,64 @@ extension Color {
     }
 }
 
+/// Semantic colors shared by every screen; persisted appearance and locale stay unchanged.
 enum Theme {
-    // Arabic language and Gregorian dates, with Western Arabic numerals throughout.
     static let locale = MusaidiDateFormatter.locale
-    static let ink = Color.adaptive(light: 0x19353E, dark: 0xE5F0F3)
-    static let blue = Color.adaptive(light: 0x146477, dark: 0x79CDDE)
-    static let background = Color.adaptive(light: 0xF0F5F7, dark: 0x101D24)
-    static let surface = Color.adaptive(light: 0xFFFFFF, dark: 0x1B2B34)
-    static let border = Color.adaptive(light: 0xD9E5EA, dark: 0x344A57)
-    static let success = Color.adaptive(light: 0x23734F, dark: 0x80D6A7)
-    static let warning = Color.adaptive(light: 0x985000, dark: 0xFFC06E)
+    static let background = Color.adaptive(light: 0xF7F2E9, dark: 0x211D19)
+    static let surface = Color.adaptive(light: 0xFFFCF7, dark: 0x2D2722)
+    static let ink = Color.adaptive(light: 0x332E28, dark: 0xF0E7D9)
+    static let secondaryInk = Color.adaptive(light: 0x74675A, dark: 0xBDB0A1)
+    static let border = Color.adaptive(light: 0xD9D0C5, dark: 0x51463C)
+    static let action = Color.adaptive(light: 0xB64B28, dark: 0xEF9A71)
+    static let onAction = Color.adaptive(light: 0xFFFFFF, dark: 0x211D19)
+    static let blue = action // Compatibility for existing views; the semantic role is an accent.
+    static let success = Color.adaptive(light: 0x526D3B, dark: 0xB1C894)
+    static let warning = Color.adaptive(light: 0x9A482B, dark: 0xF1B18A)
+    static let danger = Color.adaptive(light: 0xAF342E, dark: 0xFFAEA0)
+    static let cardShadow = Color.clear
+    static let rowInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
 
-    /// Primary action control color: rich petrol teal in light mode, vibrant neon cyan in dark mode.
-    /// Provides WCAG AAA contrast against dark background #101D24.
-    static let action = Color.adaptive(
-        light: Color(red: 0.08, green: 0.39, blue: 0.47),
-        dark: Color(red: 0.30, green: 0.72, blue: 0.81)
-    )
-
-    /// Accessible foreground color for text/icons displayed directly on `action` controls.
-    /// Light mode: White, Dark mode: Deep charcoal.
-    static let onAction = Color.adaptive(
-        light: Color.white,
-        dark: Color(red: 0.06, green: 0.11, blue: 0.14)
-    )
-
-    /// Ambient card elevation shadow token.
-    static let cardShadow = Color.adaptive(
-        light: Color(red: 0.08, green: 0.20, blue: 0.26).opacity(0.06),
-        dark: Color.black.opacity(0.35)
-    )
-
-    static func adaptive(light: UInt32, dark: UInt32) -> Color {
-        Color.adaptive(light: light, dark: dark)
+    static func adaptive(light: UInt32, dark: UInt32) -> Color { Color.adaptive(light: light, dark: dark) }
+    static func date(_ date: Date) -> String { MusaidiDateFormatter.format(date) }
+    static func day(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, calendar: Calendar(identifier: .gregorian))
+            .weekday(.wide).day().month(.wide))
+    }
+    static func time(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, calendar: Calendar(identifier: .gregorian)).hour().minute())
     }
 
-    static func date(_ date: Date) -> String {
-        MusaidiDateFormatter.format(date)
+    static func relativeDate(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        if calendar.isDateInToday(date) { return "اليوم، \(time(date))" }
+        if calendar.isDateInTomorrow(date) { return "غداً، \(time(date))" }
+        return self.date(date)
+    }
+
+    static func preview(_ notes: String?) -> String? {
+        guard let notes else { return nil }
+        for line in notes.components(separatedBy: .newlines) {
+            var text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            for prefix in ["- [ ] ", "- [x] ", "- [X] ", "• ", "- ", "* "] where text.hasPrefix(prefix) {
+                text.removeFirst(prefix.count)
+                break
+            }
+            while text.hasPrefix("#") { text.removeFirst() }
+            text = text.trimmingCharacters(in: .whitespaces)
+            if !text.isEmpty { return text.replacingOccurrences(of: "**", with: "") }
+        }
+        return nil
     }
 }
 
 struct SectionTitle: View {
     let title: String
-    var body: some View { Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader).frame(maxWidth: .infinity, alignment: .leading) }
+    var body: some View {
+        Text(title).font(.headline).foregroundStyle(Theme.ink)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 struct EmptyState: View {
@@ -78,89 +86,56 @@ struct EmptyState: View {
     let message: String
     let symbol: String
     var body: some View {
-        ContentUnavailableView(title, systemImage: symbol, description: Text(message))
-            .padding(.vertical, 16)
+        VStack(spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 28, weight: .light)).foregroundStyle(Theme.action)
+                .accessibilityHidden(true)
+            Text(title).font(.headline).foregroundStyle(Theme.ink)
+            Text(message).font(.subheadline).foregroundStyle(Theme.secondaryInk)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 32).padding(.horizontal, 12)
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct ItemSummary: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .title3) private var iconBoxSize: CGFloat = 42
-    @ScaledMetric(relativeTo: .title3) private var cornerRadius: CGFloat = 13
-
     let item: SavedItem
+    var showsChevron = true
 
-    private var summaryLayout: AnyLayout {
-        dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-    }
-
-    private var metadataSummary: String {
-        let typeLabel = (item.kind == .reminder && item.alertType == .alarm) ? "منبّه" : item.kind.label
-        var parts = [typeLabel]
+    private var metadata: String {
+        var parts: [String] = []
+        if let due = item.due { parts.append(Theme.relativeDate(due)) }
         if let project = item.project { parts.append(project) }
         if item.completedAt != nil { parts.append("مكتمل") }
+        if parts.isEmpty, let preview = Theme.preview(item.displayNotes) { parts.append(preview) }
+        if parts.isEmpty { parts.append(item.kind.label) }
         return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        summaryLayout {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: item.kind == .reminder && item.alertType == .alarm ? "alarm" : item.kind.symbol)
-                .foregroundStyle(Theme.blue)
-                .font(.title3)
-                .frame(width: iconBoxSize, height: iconBoxSize)
-                .background(Theme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: cornerRadius))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .top) {
-                    Text(item.title)
-                        .font(.headline)
-                        .strikethrough(item.completedAt != nil)
-                        .foregroundStyle(Theme.ink)
-
-                    Spacer(minLength: 4)
-
-                    Image(systemName: "chevron.forward")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Theme.border)
-                        .padding(.top, 4)
-                        .accessibilityHidden(true)
+                .font(.body.weight(.regular)).foregroundStyle(Theme.action)
+                .frame(width: 24, height: 28).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
+                    .strikethrough(item.completedAt != nil)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                Text(metadata).font(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                if let due = item.due, due < Date(), item.completedAt == nil {
+                    Label("متأخر", systemImage: "exclamationmark.clock")
+                        .font(.caption.weight(.medium)).foregroundStyle(Theme.warning)
                 }
-
-                if let due = item.due {
-                    if due < Date() && item.completedAt == nil {
-                        Label("متأخر", systemImage: "exclamationmark.clock").font(.caption)
-                    }
-                    Text(Theme.date(due))
-                        .font(.subheadline)
-                        .foregroundStyle(due < Date() && item.completedAt == nil ? Theme.warning : Color.secondary)
-                }
-
-                if let notes = item.displayNotes, !notes.isEmpty {
-                    let firstLine = notes.components(separatedBy: .newlines).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? ""
-                    let cleanLine = firstLine.hasPrefix("- [ ] ") ? String(firstLine.dropFirst(6)) : (firstLine.hasPrefix("- [x] ") ? String(firstLine.dropFirst(6)) : (firstLine.hasPrefix("• ") ? String(firstLine.dropFirst(2)) : firstLine))
-                    if !cleanLine.isEmpty {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checklist")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.action)
-                            Text(cleanLine)
-                                .font(.footnote)
-                                .foregroundStyle(Theme.ink.opacity(0.75))
-                                .lineLimit(2)
-                        }
-                    }
-                }
-
-                Text(metadataSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if showsChevron {
+                Image(systemName: "chevron.forward").font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryInk).padding(.top, 6).accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 }
 
@@ -168,77 +143,71 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     case system, light, dark
     var id: String { rawValue }
     var title: String {
-        switch self {
-        case .system: return "حسب الجهاز"
-        case .light: return "فاتح"
-        case .dark: return "داكن"
-        }
+        switch self { case .system: return "حسب الجهاز"; case .light: return "فاتح"; case .dark: return "داكن" }
     }
     var symbol: String {
-        switch self {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max"
-        case .dark: return "moon"
-        }
+        switch self { case .system: return "circle.lefthalf.filled"; case .light: return "sun.max"; case .dark: return "moon" }
     }
     var colorScheme: ColorScheme? {
-        switch self {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
+        switch self { case .system: return nil; case .light: return .light; case .dark: return .dark }
     }
 }
 
-// MARK: - View Modifiers & Design System Modifiers
+struct MusaidiPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).foregroundStyle(Theme.onAction)
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Theme.action, in: RoundedRectangle(cornerRadius: 16))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
+    }
+}
 
 struct MusaidiTouchTargetModifier: ViewModifier {
     var minWidth: CGFloat? = 44
     var minHeight: CGFloat? = 44
-
     func body(content: Content) -> some View {
-        content
-            .frame(minWidth: minWidth, minHeight: minHeight)
-            .contentShape(Rectangle())
+        content.frame(minWidth: minWidth, minHeight: minHeight).contentShape(Rectangle())
     }
 }
 
 struct MusaidiSheetModifier: ViewModifier {
     func body(content: Content) -> some View {
-        content
-            .scrollContentBackground(.hidden)
-            .background(Theme.background.ignoresSafeArea())
-            .tint(Theme.action)
+        content.scrollContentBackground(.hidden)
+            .background(Theme.background.ignoresSafeArea()).tint(Theme.action)
+            .toolbarBackground(Theme.background, for: .navigationBar)
     }
 }
 
 extension View {
-    /// Applies standard Musaidi card elevation, surface fill, ambient shadow, and border stroke.
     func musaidiCard() -> some View {
-        padding(18)
-            .background {
-                RoundedRectangle(cornerRadius: 22)
-                    .fill(Theme.surface)
-                    .shadow(color: Theme.cardShadow, radius: 10, x: 0, y: 3)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 22)
-                    .strokeBorder(Theme.border, lineWidth: 0.5)
-            }
+        padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
     }
-
-    /// Guarantees that interactive elements meet Apple HIG's minimum touch target standards.
     func musaidiTouchTarget(minWidth: CGFloat? = nil, minHeight: CGFloat? = 44) -> some View {
         modifier(MusaidiTouchTargetModifier(minWidth: minWidth, minHeight: minHeight))
     }
-
-    /// Convenience overload for square minimum touch targets (default: 44x44pt).
     func musaidiTouchTarget(minSize: CGFloat = 44) -> some View {
         modifier(MusaidiTouchTargetModifier(minWidth: minSize, minHeight: minSize))
     }
+    func musaidiSheetStyle() -> some View { modifier(MusaidiSheetModifier()) }
+}
 
-    /// Provides consistent background and styling for modal forms and sheets.
-    func musaidiSheetStyle() -> some View {
-        modifier(MusaidiSheetModifier())
+/// Presentation copy is independent of persisted state raw values.
+extension CaptureState {
+    var presentationTitle: String {
+        switch self {
+        case .recording: return "جارٍ التسجيل"
+        case .queued: return "بانتظار المعالجة"
+        case .processing: return "جارٍ ترتيب المحتوى"
+        case .review: return "تحتاج مراجعتك"
+        case .rejected: return "تحتاج هذه المحاولة مراجعة"
+        case .committing: return "بانتظار إتمام الحفظ"
+        case .saved: return "تم الحفظ"
+        case .deleting: return "بانتظار إتمام الحذف"
+        }
     }
 }

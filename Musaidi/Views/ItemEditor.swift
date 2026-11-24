@@ -7,10 +7,12 @@ struct ItemEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Project.name) private var projects: [Project]
     let id: UUID
+    private let onClose: (() -> Void)?
     @State private var questions: String?
     @State private var answer = ""
     let suggestedProject: String?
-    private let initialDraft: ItemDraft
+    @State private var entryReview: ReviewSnapshot?
+    @State private var initialDraft: ItemDraft
     @State private var title: String
     @State private var transcript: String
     @State private var notes: String
@@ -24,6 +26,12 @@ struct ItemEditor: View {
     @State private var addingProject = false
     @State private var newProjectName = ""
     @State private var confirmingDiscard = false
+    @State private var editingContent = false
+    @State private var showingDate = false
+    @State private var showingDetails = false
+    @State private var showingSource = false
+    @State private var showingClarification = false
+    @FocusState private var contentFocused: Bool
     private var currentDraft: ItemDraft {
         ItemDraft(
             transcript: transcript,
@@ -35,7 +43,69 @@ struct ItemEditor: View {
             alertType: kind == .reminder ? alertType : .notification
         )
     }
-    private var hasChanges: Bool { currentDraft != initialDraft }
+    private var hasChanges: Bool {
+        if currentDraft != initialDraft { return true }
+        guard let entryReview, let capture = try? store.capture(id) else { return false }
+        return entryReview != ReviewSnapshot(capture)
+    }
+    private var isSavedItem: Bool { (try? store.capture(id))?.state == .saved }
+    private var needsDate: Bool { kind == .reminder && (!dateConfirmed || due <= Date()) }
+    private var missingProject: Bool { !project.isEmpty && !projects.contains { $0.name == project } }
+
+    private var saveHint: String? {
+        if title.trimmed.isEmpty { return "أضف عنواناً للعنصر." }
+        if transcript.trimmed.isEmpty { return "النص الأصلي فارغ. أضف توضيحاً لمساعدي قبل الحفظ." }
+        if needsDate { return "حدد موعد التذكير." }
+        if missingProject { return "أنشئ المشروع المقترح أو اختر مشروعاً موجوداً." }
+        return nil
+    }
+
+    private func closeEditor() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
+    private var saveFooter: some View {
+        VStack(spacing: 8) {
+            if let editorError {
+                Label(editorError, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline).foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                if store.errorOffersSettings {
+                    Button("فتح الإعدادات") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }.musaidiTouchTarget()
+                }
+            } else if let saveHint, !store.isBusy {
+                Text(saveHint).font(.caption).foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                saveItem()
+            } label: {
+                HStack(spacing: 8) {
+                    if store.isSaving { ProgressView().tint(Theme.onAction) }
+                    Text(store.isSaving ? "جارٍ إتمام الحفظ…" : isSavedItem ? "حفظ التعديلات" : "حفظ \(kind.label)")
+                }
+            }.buttonStyle(MusaidiPrimaryButtonStyle()).disabled(!canSave)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 20).padding(.vertical, 12).background(Theme.background)
+    }
+
+    private func saveItem() {
+        guard canSave else { return }
+        contentFocused = false
+        Task {
+            let draft = ItemDraft(
+                transcript: transcript.trimmed, kind: kind, title: title.trimmed,
+                project: project.isEmpty ? nil : project, due: kind == .reminder ? due : nil,
+                notes: notes.trimmed.isEmpty ? nil : notes.trimmed,
+                alertType: kind == .reminder ? alertType : .notification
+            )
+            if await store.save(id: id, draft: draft) { closeEditor() }
+            else { editorError = store.errorMessage }
+        }
+    }
 
     private var canSave: Bool {
         !(store.isBusy || title.trimmed.isEmpty || transcript.trimmed.isEmpty ||
@@ -43,7 +113,8 @@ struct ItemEditor: View {
             (!project.isEmpty && !projects.contains { $0.name == project }))
     }
 
-    init(id: UUID, draft: ItemDraft, questions: String? = nil) {
+    init(id: UUID, draft: ItemDraft, questions: String? = nil, onClose: (() -> Void)? = nil) {
+        self.onClose = onClose
         self.id = id; _questions = State(initialValue: questions); self.suggestedProject = draft.project
         _title = State(initialValue: draft.title); _transcript = State(initialValue: draft.transcript)
         _notes = State(initialValue: draft.notes ?? "")
@@ -52,7 +123,7 @@ struct ItemEditor: View {
         let futureDue = draft.due.flatMap { $0 > Date() ? $0 : nil }
         let initialDue = futureDue ?? Date().addingTimeInterval(3600)
         _due = State(initialValue: initialDue)
-        initialDraft = ItemDraft(
+        _initialDraft = State(initialValue: ItemDraft(
             transcript: draft.transcript,
             kind: draft.kind,
             title: draft.title,
@@ -60,215 +131,32 @@ struct ItemEditor: View {
             due: draft.kind == .reminder ? futureDue : nil,
             notes: draft.notes,
             alertType: draft.alertType
-        )
+        ))
         _dateConfirmed = State(initialValue: futureDue != nil)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let questions, !questions.isEmpty {
-                    Section {
-                        Text(questions)
-                            .font(.body)
-                            .foregroundStyle(Theme.ink.opacity(0.85))
-                        TextField("اكتب ردك", text: $answer, axis: .vertical)
-                        if kind == .reminder && !dateConfirmed {
-                            Button("غدًا الساعة 9 صباحًا") { answer = "غدًا الساعة 9 صباحًا"; sendAnswer() }
-                                .disabled(store.isBusy)
-                        }
-                        Button("إرسال الإجابة") { sendAnswer() }
-                            .disabled(answer.trimmed.isEmpty || store.isBusy)
-                        if !store.reviewTurns(id: id).isEmpty {
-                            Button("إعادة محاولة آخر إجابة") { sendAnswer(retry: true) }
-                                .disabled(store.isBusy)
-                        }
-                        ForEach(Array(store.reviewTurns(id: id).enumerated()), id: \.offset) { _, turn in
-                            Text(turn.answer).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        formSectionHeader("قبل الحفظ")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    contentSection
+                    if kind == .reminder { scheduleSection }
+                    if let questions, !questions.isEmpty { clarificationSection(questions) }
+                    if missingProject { missingProjectSection }
+                    VStack(spacing: 0) {
+                        Divider().overlay(Theme.border)
+                        detailsSection.padding(.vertical, 16)
+                        Divider().overlay(Theme.border)
+                        sourceSection.padding(.vertical, 16)
                     }
-                    .listRowBackground(Theme.surface)
                 }
-
-                Section {
-                    TextField("العنوان", text: $title, axis: .vertical)
-                        .font(.body)
-                        .foregroundStyle(Theme.ink)
-
-                    Picker("النوع", selection: $kind) {
-                        ForEach(ItemKind.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                } header: {
-                    formSectionHeader("العنصر")
-                }
-                .listRowBackground(Theme.surface)
-
-                Section {
-                    Picker("ضمن مشروع", selection: $project) {
-                        Text("بدون مشروع").tag("")
-                        ForEach(projects) { Text($0.name).tag($0.name) }
-                        if !project.isEmpty && !projects.contains(where: { $0.name == project }) {
-                            Text("\(project) (غير موجود)").tag(project)
-                        }
-                    }
-
-                    if let suggestedProject, !projects.contains(where: { $0.name == suggestedProject }) {
-                        Button {
-                            creatingProject = true
-                        } label: {
-                            Label("إنشاء مشروع «\(suggestedProject)»", systemImage: "folder.badge.plus")
-                                .foregroundStyle(Theme.action)
-                        }
-
-                        Button("حفظ بدون مشروع") {
-                            project = ""
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        newProjectName = ""
-                        addingProject = true
-                    } label: {
-                        Label("إنشاء مشروع جديد", systemImage: "folder.badge.plus")
-                            .foregroundStyle(Theme.action)
-                    }
-                } header: {
-                    formSectionHeader("المشروع")
-                }
-                .listRowBackground(Theme.surface)
-
-                if kind == .reminder {
-                    Section {
-                        Picker("طريقة التنبيه", selection: $alertType) {
-                            Label("منبّه", systemImage: "alarm").tag(AlertType.alarm)
-                            Label("إشعار", systemImage: "bell").tag(AlertType.notification)
-                        }
-                        .pickerStyle(.segmented)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-
-                        DatePicker("الموعد", selection: $due, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                            .labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityLabel("موعد التذكير")
-                            .environment(\.locale, Theme.locale)
-                            .onChange(of: due) { _, _ in dateConfirmed = true }
-
-                        if !dateConfirmed {
-                            Button {
-                                dateConfirmed = true
-                            } label: {
-                                Label("اعتماد هذا الموعد", systemImage: "checkmark.circle")
-                                    .foregroundStyle(Theme.action)
-                            }
-                        }
-
-                        Text(Theme.date(due))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } header: {
-                        formSectionHeader("متى أذكّرك؟")
-                    }
-                    .listRowBackground(Theme.surface)
-                }
-
-                Section {
-                    TextEditor(text: $notes)
-                        .frame(minHeight: 120)
-                        .font(.body)
-                        .foregroundStyle(Theme.ink)
-                        .scrollContentBackground(.hidden)
-                } header: {
-                    formSectionHeader("المحتوى المرتّب")
-                }
-                .listRowBackground(Theme.surface)
-
-                Section {
-                    Text(transcript).textSelection(.enabled)
-                        .frame(minHeight: 80)
-                        .font(.body)
-                        .foregroundStyle(Theme.ink)
-                        .scrollContentBackground(.hidden)
-                } header: {
-                    formSectionHeader("النص الأصلي المنطوق")
-                }
-                .listRowBackground(Theme.surface)
-
-                if let editorError {
-                    Section {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
-                            Text(editorError)
-                                .font(.subheadline)
-                                .foregroundStyle(.red)
-                        }
-                        if store.errorOffersSettings {
-                            Button("فتح الإعدادات") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(url)
-                                }
-                            }
-                        }
-                    }
-                    .listRowBackground(Theme.surface)
-                }
-
-                Section {
-                    Button {
-                        Task {
-                            let draft = ItemDraft(
-                                transcript: transcript.trimmed,
-                                kind: kind,
-                                title: title.trimmed,
-                                project: project.isEmpty ? nil : project,
-                                due: kind == .reminder ? due : nil,
-                                notes: notes.trimmed.isEmpty ? nil : notes.trimmed,
-                                alertType: kind == .reminder ? alertType : .notification
-                            )
-                            if await store.save(id: id, draft: draft) {
-                                dismiss()
-                            } else {
-                                editorError = store.errorMessage
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Spacer()
-                            if store.isSaving {
-                                ProgressView()
-                                    .tint(canSave ? Theme.onAction : Color.secondary)
-                                    .padding(.trailing, 4)
-                            }
-                            Text(store.isSaving ? "جارٍ الحفظ…" : "حفظ بعد المراجعة")
-                                .font(.headline)
-                                .foregroundStyle(canSave ? Theme.onAction : Color.secondary)
-                            Spacer()
-                        }
-                        .frame(minHeight: 50)
-                        .background(
-                            canSave ? Theme.action : Theme.border,
-                            in: RoundedRectangle(cornerRadius: 16)
-                        )
-                    }
-                    .disabled(!canSave)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                } footer: {
-                    Text("لن يظهر نجاح التذكير حتى يُحفظ ويُجدول إشعاره.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .multilineTextAlignment(.center)
-                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollContentBackground(.hidden)
+            .safeAreaInset(edge: .bottom, spacing: 0) { saveFooter }
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.background.ignoresSafeArea())
-            .listRowSeparatorTint(Theme.border)
-            .navigationTitle("مراجعة العنصر")
+            .navigationTitle(isSavedItem ? "تعديل العنصر" : "مراجعة")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -276,10 +164,10 @@ struct ItemEditor: View {
                         if hasChanges {
                             confirmingDiscard = true
                         } else {
-                            dismiss()
+                            closeEditor()
                         }
                     }
-                    .disabled(store.isSaving)
+                    .disabled(store.isSaving || store.isAssisting)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     ShareLink(
@@ -320,14 +208,241 @@ struct ItemEditor: View {
                 }
                 Button("إلغاء", role: .cancel) {}
             }
-            .confirmationDialog("تجاهل التعديلات غير المحفوظة؟", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("تجاهل التعديلات", role: .destructive) { dismiss() }
+            .confirmationDialog("هل تريد إغلاق التعديل؟", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                if entryReview != nil {
+                    Button("الاحتفاظ بالمسودة") {
+                        if store.rememberReview(id: id, draft: currentDraft) { closeEditor() }
+                        else { editorError = store.errorMessage }
+                    }
+                }
+                Button("تجاهل تعديلات هذه الجلسة", role: .destructive) {
+                    do {
+                        if let entryReview { try store.restoreReview(id: id, snapshot: entryReview) }
+                        closeEditor()
+                    } catch { editorError = error.localizedDescription }
+                }
                 Button("متابعة التعديل", role: .cancel) {}
             }
             .interactiveDismissDisabled(store.isBusy || hasChanges)
-            .onChange(of: currentDraft) { _, draft in store.rememberReview(id: id, draft: draft) }
+            .onAppear {
+                if entryReview == nil, let capture = try? store.capture(id),
+                   capture.state == .review || capture.state == .committing {
+                    entryReview = ReviewSnapshot(capture)
+                }
+            }
+            .onChange(of: currentDraft) { _, draft in
+                if entryReview != nil { store.rememberReview(id: id, draft: draft) }
+            }
         }
         .tint(Theme.action)
+    }
+
+    private var contentSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TextField("عنوان العنصر", text: $title, axis: .vertical)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+                .accessibilityLabel("عنوان العنصر")
+                .accessibilityHint("يمكنك تعديل العنوان مباشرة")
+
+            if editingContent {
+                TextEditor(text: $notes)
+                    .font(.body).foregroundStyle(Theme.ink)
+                    .frame(minHeight: 160)
+                    .scrollContentBackground(.hidden)
+                    .padding(12)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                    .focused($contentFocused)
+                    .accessibilityLabel("المحتوى المرتّب")
+            } else if !notes.trimmed.isEmpty {
+                MarkdownContent(notes: notes)
+                    .font(.body).foregroundStyle(Theme.ink)
+            }
+
+            Button {
+                editingContent.toggle()
+                contentFocused = editingContent
+            } label: {
+                Label(editingContent ? "تم تعديل النص" : notes.trimmed.isEmpty ? "إضافة تفاصيل" : "تعديل النص",
+                      systemImage: editingContent ? "checkmark" : "pencil")
+                    .font(.subheadline)
+            }
+            .musaidiTouchTarget()
+            .disabled(store.isBusy)
+        }
+    }
+
+    private var scheduleSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                contentFocused = false
+                showingDate.toggle()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: needsDate ? "calendar.badge.exclamationmark" : "calendar")
+                        .font(.title3).foregroundStyle(needsDate ? Theme.warning : Theme.action)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(needsDate ? "حدد موعد التذكير" : Theme.relativeDate(due))
+                            .font(.headline).foregroundStyle(Theme.ink)
+                        if needsDate {
+                            Text("لم يُحدد موعد بعد").font(.caption).foregroundStyle(Theme.secondaryInk)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: showingDate ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.secondaryInk)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("اختيار تاريخ ووقت التذكير")
+            .accessibilityValue(needsDate ? "لم يُحدد موعد بعد" : Theme.date(due))
+
+            if needsDate && !showingDate {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { quickDateChoices }
+                    VStack(alignment: .leading, spacing: 4) { quickDateChoices }
+                }
+            }
+
+            if showingDate {
+                DatePicker("الموعد", selection: $due, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.compact)
+                    .environment(\.locale, Theme.locale)
+                    .onChange(of: due) { _, _ in dateConfirmed = true; editorError = nil }
+                if needsDate {
+                    Button("اعتماد الموعد المحدد") { dateConfirmed = true; showingDate = false; editorError = nil }
+                        .musaidiTouchTarget()
+                }
+            }
+
+            Divider().overlay(Theme.border)
+            Picker("التنبيه", selection: $alertType) {
+                Label("إشعار", systemImage: "bell").tag(AlertType.notification)
+                Label("منبّه", systemImage: "alarm").tag(AlertType.alarm)
+            }
+            .pickerStyle(.menu)
+            .foregroundStyle(Theme.secondaryInk)
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .disabled(store.isBusy)
+    }
+
+    @ViewBuilder private var quickDateChoices: some View {
+        Button("بعد ساعة") { chooseDate(.now.addingTimeInterval(3600)) }
+            .musaidiTouchTarget()
+        Button("غداً، 9 صباحاً") {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            if let tomorrow = calendar.date(byAdding: .day, value: 1, to: .now),
+               let morning = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) {
+                chooseDate(morning)
+            }
+        }.musaidiTouchTarget()
+    }
+
+    private func chooseDate(_ date: Date) {
+        due = date; dateConfirmed = true; showingDate = false; editorError = nil
+    }
+
+    private func clarificationSection(_ question: String) -> some View {
+        DisclosureGroup(isExpanded: $showingClarification) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(question).font(.subheadline).foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("اكتب توضيحك", text: $answer, axis: .vertical)
+                    .padding(12)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("توضيح لمساعدي")
+                Button {
+                    sendAnswer()
+                } label: {
+                    HStack(spacing: 8) {
+                        if store.isBusy { ProgressView() }
+                        Label("إرسال التوضيح", systemImage: "arrow.up")
+                    }
+                }
+                .musaidiTouchTarget()
+                .disabled(answer.trimmed.isEmpty || store.isBusy)
+                if !store.reviewTurns(id: id).isEmpty {
+                    Button("إعادة محاولة آخر إجابة") { sendAnswer(retry: true) }
+                        .musaidiTouchTarget().disabled(store.isBusy)
+                    DisclosureGroup("التوضيحات السابقة") {
+                        ForEach(Array(store.reviewTurns(id: id).enumerated()), id: \.offset) { _, turn in
+                            Text(turn.answer).font(.footnote).foregroundStyle(Theme.secondaryInk)
+                        }
+                    }
+                }
+            }.padding(.top, 12)
+        } label: {
+            Label(needsDate ? "أو وضّح لمساعدي" : "سؤال من مساعدي", systemImage: "text.bubble")
+                .font(.subheadline).foregroundStyle(Theme.secondaryInk)
+                .frame(minHeight: 44)
+        }
+        .onAppear { if !needsDate { showingClarification = true } }
+    }
+
+    private var missingProjectSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("المشروع «\(project)» غير موجود", systemImage: "folder.badge.questionmark")
+                .font(.subheadline).foregroundStyle(Theme.warning)
+            Button("إنشاء المشروع «\(project)»") {
+                newProjectName = project
+                addingProject = true
+            }.musaidiTouchTarget()
+            Button("المتابعة بدون مشروع") { project = ""; editorError = nil }
+                .musaidiTouchTarget()
+        }.disabled(store.isBusy)
+    }
+
+    private var detailsSection: some View {
+        DisclosureGroup(isExpanded: $showingDetails) {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("النوع", selection: $kind) {
+                    ForEach(ItemKind.allCases, id: \.self) { Text($0.label).tag($0) }
+                }.pickerStyle(.menu)
+                Picker("المشروع", selection: $project) {
+                    Text("بدون مشروع").tag("")
+                    ForEach(projects) { Text($0.name).tag($0.name) }
+                    if missingProject { Text("\(project) (غير موجود)").tag(project) }
+                }.pickerStyle(.menu)
+                if let suggestedProject, !projects.contains(where: { $0.name == suggestedProject }), project != suggestedProject {
+                    Button("إنشاء مشروع «\(suggestedProject)»") { creatingProject = true }
+                        .musaidiTouchTarget()
+                }
+                Button {
+                    newProjectName = ""; addingProject = true
+                } label: {
+                    Label("إنشاء مشروع جديد", systemImage: "folder.badge.plus")
+                }.musaidiTouchTarget()
+            }.padding(.top, 8).disabled(store.isBusy)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("تفاصيل العنصر").font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink)
+                Text("\(kind.label) · \(project.isEmpty ? "بدون مشروع" : project)")
+                    .font(.caption).foregroundStyle(Theme.secondaryInk)
+            }.frame(minHeight: 44, alignment: .leading)
+        }
+    }
+
+    private var sourceSection: some View {
+        DisclosureGroup(isExpanded: $showingSource) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(transcript).textSelection(.enabled)
+                    .font(.body).foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let capture = try? store.capture(id), capture.state != .saved {
+                    CaptureSourceTools(capture: capture, onDelete: closeEditor)
+                }
+            }.padding(.top, 12)
+        } label: {
+            Label("المصدر الأصلي", systemImage: "waveform")
+                .font(.subheadline).foregroundStyle(Theme.secondaryInk)
+                .frame(minHeight: 44)
+        }
     }
 
     private func sendAnswer(retry: Bool = false) {
@@ -345,10 +460,4 @@ struct ItemEditor: View {
         }
     }
 
-    private func formSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.ink)
-            .textCase(nil)
-    }
 }

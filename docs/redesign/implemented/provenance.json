@@ -1,0 +1,23 @@
+{
+  "createdAt": "2026-11-15",
+  "method": "Pillow contact-sheet composition from native simctl screenshots; aspect ratio preserved; no UI pixels synthesized",
+  "preview.png": {
+    "sources": [
+      ".impeccable/review/phone-home-light.png",
+      ".impeccable/review/phone-home-dark.png",
+      ".impeccable/review/phone-recording-dark.png",
+      ".impeccable/review/phone-review-light.png"
+    ]
+  },
+  "before-after.png": {
+    "sources": [
+      "docs/redesign/current-ui/02-home-light.png",
+      ".impeccable/review/phone-home-light.png"
+    ]
+  },
+  "nativeCaptureManifest": "../../../.impeccable/review/capture-manifest.json",
+  "device": "iPhone 17e",
+  "viewportPoints": "390x844",
+  "data": "Synthetic in-memory DEBUG data, no user records. Recording is a visual fixture; no microphone or live Gemini. See native manifest for each capture.",
+  "shippingAppRasterAssetsAdded": false
+}

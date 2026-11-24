@@ -125,7 +125,7 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
                 .propose(input: input, projects: projects, persona: persona, onAttempt: progress)
         }
         context.autosaveEnabled = false
-        recorder.onFinish = { [weak self] success in self?.finishRecording(success: success) }
+        recorder.onFinish = { [weak self] reason in self?.finishRecording(reason) }
         self.connectivity.onReconnect = { [weak self] in Task { await self?.processQueue() } }
         if let service = self.notifications as? NotificationService {
             service.onResponse = { [weak self] action in
@@ -175,7 +175,7 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     func suspend() {
         isForeground = false
         retryTask?.cancel(); retryTask = nil
-        recorder.stop()
+        recorder.stop(.interrupted)
         playback.stop()
     }
 
@@ -273,18 +273,18 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         }
     }
 
-    private func finishRecording(success: Bool) {
+    private func finishRecording(_ reason: RecordingEnd) {
         if let id = editRecordingID {
             editRecordingID = nil
             if let filename = editAudioFilename, let item = try? item(id), var session = contentSession(item) {
                 let previousFilename = session.audioFilename
                 session.audioFilename = filename
-                session.error = success ? nil : "لم يكتمل التسجيل. أعد التسجيل."
+                session.error = reason.shouldSend ? nil : "توقف تسجيل أمر التعديل. بقي الصوت في المسودة ويمكنك إعادة المحاولة أو تسجيل أمر جديد."
                 item.editData = try? JSONEncoder().encode(session)
                 do {
                     try persist()
                     if previousFilename != filename { try AudioFiles.remove(previousFilename) }
-                    if success { Task { await processContentEdit(item) } }
+                    if reason.shouldSend { Task { await processContentEdit(item) } }
                 } catch { errorMessage = error.localizedDescription }
             }
             editAudioFilename = nil
@@ -295,14 +295,18 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         recordingID = nil
         do {
             guard let capture = try capture(id), let filename = capture.audioFilename else { return }
-            let size = try AudioFiles.url(for: filename).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            if success && size >= 16_044 {
-                capture.state = .queued; capture.message = nil
-                isFinishingRecording = true
-            } else {
-                capture.state = .review; capture.message = "لم يكتمل التسجيل. سجّل الجملة مرة أخرى."
-            }
+            capture.state = .review
+            do {
+                try AudioFiles.validateRecording(at: AudioFiles.url(for: filename))
+                if reason.shouldSend {
+                    capture.state = .queued
+                    capture.message = nil
+                } else {
+                    capture.message = "توقف التسجيل قبل إرساله. استمع إليه ثم اختر إعادة المعالجة إذا كان مكتملًا."
+                }
+            } catch { capture.message = error.localizedDescription }
             try persist()
+            if capture.state == .queued { isFinishingRecording = true }
             Task { await processQueue() }
         } catch { errorMessage = "تعذّر حفظ التسجيل: \(error.localizedDescription)" }
     }
@@ -396,6 +400,10 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     func retry(_ capture: Capture) {
         guard !isBusy, capture.state == .queued || capture.state == .review || capture.state == .rejected else { return }
         do {
+            if let readError = capture.reviewReadError { errorMessage = readError; return }
+            if let filename = capture.audioFilename {
+                try AudioFiles.validateRecording(at: AudioFiles.url(for: filename))
+            }
             capture.state = .queued; capture.retryAt = nil; capture.message = nil; try persist()
             Task { await processQueue() }
         } catch { errorMessage = error.localizedDescription }
@@ -494,12 +502,12 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     }
 
     // Callers must present a confirmation dialog, including Undo.
-    func deleteCapture(id: UUID) {
-        guard !isBusy else { return }
+    @discardableResult func deleteCapture(id: UUID) -> Bool {
+        guard !isBusy else { return false }
         do {
             let capture = try capture(id)
             let item = try item(id)
-            guard capture != nil || item != nil else { return }
+            guard capture != nil || item != nil else { return false }
 
             capture?.state = .deleting
             item?.isReady = false
@@ -507,7 +515,9 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
 
             try finishDeletion(id: id, capture: capture, item: item)
             if successID == id { successID = nil }
-        } catch { errorMessage = error.localizedDescription }
+            VoiceOverAnnouncement.broadcast("تم الحذف")
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
     }
 
     private func finishDeletion(_ capture: Capture) throws {
@@ -609,9 +619,24 @@ extension AppStore {
         return try? JSONDecoder().decode(ItemDraft.self, from: data)
     }
 
-    func rememberReview(id: UUID, draft: ItemDraft) {
-        do { try capture(id)?.reviewDraftData = JSONEncoder().encode(draft); try persist() }
-        catch { errorMessage = error.localizedDescription }
+    func restoreReview(id: UUID, snapshot: ReviewSnapshot) throws {
+        guard !isAssisting, !isSaving, let capture = try capture(id),
+              capture.state == .review || capture.state == .committing else { throw InputError.invalidFields }
+        capture.reviewDraftData = snapshot.draft
+        capture.proposalData = snapshot.proposal
+        capture.reviewData = snapshot.turns
+        capture.message = snapshot.message
+        try persist()
+    }
+
+    @discardableResult func rememberReview(id: UUID, draft: ItemDraft) -> Bool {
+        do {
+            guard let capture = try capture(id) else { throw InputError.invalidFields }
+            if let readError = capture.reviewReadError { errorMessage = readError; return false }
+            capture.reviewDraftData = try JSONEncoder().encode(draft)
+            try persist()
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
     }
 
     func reviewTurns(id: UUID) -> [ReviewTurn] {
@@ -624,6 +649,7 @@ extension AppStore {
         isAssisting = true
         defer { isAssisting = false; Task { await processQueue() } }
         do {
+            if let readError = capture.reviewReadError { errorMessage = readError; return nil }
             var turns = reviewTurns(id: id)
             if !retry {
                 guard !answer.trimmed.isEmpty, answer.count <= 20_000 else { throw InputError.invalidFields }
@@ -678,6 +704,10 @@ extension AppStore {
 
     func startContentEdit(_ item: SavedItem, voice: Bool) async {
         guard !isBusy, !recorder.isRecording else { return }
+        if item.editData != nil && contentSession(item) == nil {
+            errorMessage = "تعذّرت قراءة مسودة التعديل. ما زالت محفوظة."
+            return
+        }
         if !voice && contentSession(item) != nil { return }
         do {
             var session = contentSession(item) ?? ContentSession(baseline: item.draft, command: "حسّن الصياغة ورتّب المحتوى مع الحفاظ على العنوان وكل التفاصيل وحالات الإنجاز.")
@@ -713,7 +743,11 @@ extension AppStore {
         isAssisting = true
         defer { isAssisting = false; Task { await processQueue() } }
         do {
-            let audio = try session.audioFilename.map { try Data(contentsOf: AudioFiles.url(for: $0)) }
+            let audio = try session.audioFilename.map { filename in
+                let url = try AudioFiles.url(for: filename)
+                try AudioFiles.validateRecording(at: url)
+                return try Data(contentsOf: url)
+            }
             var snapshot = session.baseline
             if let previous = session.history.last,
                let edit = try? JSONDecoder().decode(ContentEdit.self, from: Data(previous.utf8)) {

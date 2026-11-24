@@ -41,6 +41,8 @@ test_builds = [add('testbuild:' + p, 'PBXBuildFile', fileRef=r) for p, r in zip(
 assets = file('Musaidi/Resources/Assets.xcassets', 'folder.assetcatalog')
 info = file('Musaidi/Resources/Info.plist', 'text.plist.xml')
 resource = add('assetbuild', 'PBXBuildFile', fileRef=assets)
+success_sound = file('Musaidi/Resources/save-confirmation.wav', 'audio.wav')
+success_sound_build = add('success_sound_build', 'PBXBuildFile', fileRef=success_sound)
 localized_info = add('localized_info_ar', 'PBXFileReference', lastKnownFileType='text.plist.strings', name='ar', path='Musaidi/Resources/ar.lproj/InfoPlist.strings', sourceTree='<group>')
 localized_group = add('localized_info', 'PBXVariantGroup', children=[localized_info], name='InfoPlist.strings', sourceTree='<group>')
 localized_build = add('localized_info_build', 'PBXBuildFile', fileRef=localized_group)
@@ -55,7 +57,7 @@ widget_product = add('widget_product', 'PBXFileReference', explicitFileType='wra
 products = add('products', 'PBXGroup', children=[app_product, test_product, widget_product], name='Products', sourceTree='<group>')
 widget_info = file('MusaidiAlarmWidget/Info.plist', 'text.plist.xml')
 widget_group = add('widget_group', 'PBXGroup', children=widget_files + [widget_info], name='MusaidiAlarmWidget', sourceTree='<group>')
-app_group = add('app_group', 'PBXGroup', children=app_files + [assets, info, localized_group], name='Musaidi', sourceTree='<group>')
+app_group = add('app_group', 'PBXGroup', children=app_files + [assets, info, localized_group, success_sound], name='Musaidi', sourceTree='<group>')
 test_group = add('test_group', 'PBXGroup', children=test_files, name='Tests', sourceTree='<group>')
 main_group = add('main_group', 'PBXGroup', children=[app_group, widget_group, test_group, products], sourceTree='<group>')
 base = dict(SDKROOT='iphoneos', IPHONEOS_DEPLOYMENT_TARGET='17.0', SWIFT_VERSION='5.0', CLANG_ENABLE_MODULES='YES', CLANG_ENABLE_OBJC_ARC='YES')
@@ -71,7 +73,7 @@ widget_proxy = add('widget_proxy', 'PBXContainerItemProxy', containerPortal=uid(
 widget_dependency = add('widget_dependency', 'PBXTargetDependency', target=widget_target, targetProxy=widget_proxy)
 widget_embed = add('widget_embed', 'PBXBuildFile', fileRef=widget_product, settings={'ATTRIBUTES': ['RemoveHeadersOnCopy']})
 embed_phase = add('embed_extensions', 'PBXCopyFilesBuildPhase', buildActionMask=2147483647, dstPath='', dstSubfolderSpec=13, files=[widget_embed], name='Embed App Extensions', runOnlyForDeploymentPostprocessing=0)
-app_phases = [phase('app_sources', 'PBXSourcesBuildPhase', app_builds), phase('app_frameworks', 'PBXFrameworksBuildPhase', [app_link]), phase('app_resources', 'PBXResourcesBuildPhase', [resource, localized_build]), embed_phase]
+app_phases = [phase('app_sources', 'PBXSourcesBuildPhase', app_builds), phase('app_frameworks', 'PBXFrameworksBuildPhase', [app_link]), phase('app_resources', 'PBXResourcesBuildPhase', [resource, localized_build, success_sound_build]), embed_phase]
 test_phases = [phase('test_sources', 'PBXSourcesBuildPhase', test_builds), phase('test_frameworks', 'PBXFrameworksBuildPhase', [test_link]), phase('test_resources', 'PBXResourcesBuildPhase', [])]
 app_target = add('app_target', 'PBXNativeTarget', buildConfigurationList=app_configs, buildPhases=app_phases, buildRules=[], dependencies=[widget_dependency], name='Musaidi', packageProductDependencies=[core_app], productName='Musaidi', productReference=app_product, productType='com.apple.product-type.application')
 proxy = add('proxy', 'PBXContainerItemProxy', containerPortal=uid('project'), proxyType=1, remoteGlobalIDString=app_target, remoteInfo='Musaidi')

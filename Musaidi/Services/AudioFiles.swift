@@ -58,6 +58,31 @@ public enum PlaybackRate: Float, CaseIterable, Identifiable, CustomStringConvert
 // MARK: - Audio Files Management
 
 enum AudioFiles {
+    static func validateRecording(at url: URL) throws {
+        do {
+            let file = try AVAudioFile(forReading: url)
+            let format = file.processingFormat
+            guard format.sampleRate > 0, Double(file.length) / format.sampleRate >= 0.5,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else {
+                throw RecordingReadError()
+            }
+            var decoded: AVAudioFramePosition = 0
+            while decoded < file.length {
+                let count = AVAudioFrameCount(min(file.length - decoded, Int64(buffer.frameCapacity)))
+                try file.read(into: buffer, frameCount: count)
+                guard buffer.frameLength > 0 else { break }
+                decoded += Int64(buffer.frameLength)
+            }
+            guard Double(decoded) / format.sampleRate >= 0.5 else { throw RecordingReadError() }
+        } catch {
+            throw RecordingReadError()
+        }
+    }
+
+    private struct RecordingReadError: LocalizedError {
+        var errorDescription: String? { "تعذّرت قراءة تسجيل مدته نصف ثانية على الأقل. جرّب تسجيل جملة جديدة." }
+    }
+
     static func directory() throws -> URL {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)

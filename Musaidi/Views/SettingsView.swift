@@ -33,9 +33,9 @@ struct SettingsView: View {
                     .accessibilityAddTraits(appearance == option.rawValue ? .isSelected : [])
                 }
             } header: {
-                Text("المظهر")
+                Text("المظهر").foregroundStyle(Theme.secondaryInk)
             } footer: {
-                Text("يُحفظ اختيارك تلقائيًا. «حسب الجهاز» يتبع مظهر iPhone.")
+                Text("يُحفظ اختيارك تلقائيًا. «حسب الجهاز» يتبع مظهر iPhone.").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
             // MARK: - Assistant Persona Section (Feature 14)
@@ -62,7 +62,7 @@ struct SettingsView: View {
 
                                 Text(option.description)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Theme.secondaryInk)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
 
@@ -85,21 +85,21 @@ struct SettingsView: View {
                     .accessibilityAddTraits(personaRaw == option.rawValue ? [.isSelected, .isButton] : [.isButton])
                 }
             } header: {
-                Text("شخصية وأسلوب المساعد")
+                Text("أسلوب المساعد").foregroundStyle(Theme.secondaryInk)
             } footer: {
-                Text("يحدد أسلوب صياغة العناوين وتفريغ التسجيلات عند تحليل المهام والتذكيرات.")
+                Text("يحدد أسلوب صياغة العناوين وتفريغ التسجيلات عند تحليل المهام والتذكيرات.").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
             Section {
-                LabeledContent("الأرقام", value: "0123456789")
-                LabeledContent("التقويم", value: "ميلادي")
+                LabeledContent("الأرقام") { Text("0123456789").foregroundStyle(Theme.secondaryInk) }
+                LabeledContent("التقويم") { Text("ميلادي").foregroundStyle(Theme.secondaryInk) }
             } header: {
-                Text("اللغة والتاريخ")
+                Text("اللغة والتاريخ").foregroundStyle(Theme.secondaryInk)
             } footer: {
-                Text("واجهة عربية، بأرقام 0–9 في التواريخ والأوقات والعدادات.")
+                Text("واجهة عربية، بأرقام 0–9 في التواريخ والأوقات والعدادات.").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
-            Section("التنظيم") {
+            Section {
                 Button {
                     showingProjects = true
                 } label: {
@@ -108,6 +108,8 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                 }
                 .disabled(store.isBusy || store.recorder.isRecording)
+            } header: {
+                Text("التنظيم").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
             // MARK: - Sensory & Feedback Section (R-21)
@@ -130,9 +132,9 @@ struct SettingsView: View {
                     Haptics.isEnabled = newValue
                 }
             } header: {
-                Text("التنبيهات الحسية والصوتية")
+                Text("التنبيهات الحسية والصوتية").foregroundStyle(Theme.secondaryInk)
             } footer: {
-                Text("تساعد أصوات التأكيد على معرفة بدء التسجيل وإنهائه عند تثبيت الجهاز في السيارة أو استخدام الحامل المكتبي.")
+                Text("تساعد أصوات التأكيد على معرفة بدء التسجيل وإنهائه عند تثبيت الجهاز في السيارة أو استخدام الحامل المكتبي.").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
             Section {
@@ -154,9 +156,9 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                 }
             } header: {
-                Text("الميكروفون والإشعارات")
+                Text("الميكروفون والإشعارات").foregroundStyle(Theme.secondaryInk)
             } footer: {
-                Text("يمكنك إعادة مراجعة مزايا التطبيق أو تعديل أذونات النظام في أي وقت.")
+                Text("يمكنك إعادة مراجعة مزايا التطبيق أو تعديل أذونات النظام في أي وقت.").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
             .sheet(isPresented: $showingOnboarding) {
                 OnboardingView()
@@ -171,15 +173,17 @@ struct SettingsView: View {
                             .frame(minHeight: 44)
                     }
                 } header: {
-                    Text("ميزة قيد التجربة")
+                    Text("المنبّهات").foregroundStyle(Theme.secondaryInk)
                 } footer: {
-                    Text("اختبر الرنين وغفوة 5 دقائق قبل دمج المنبّهات مع التذكيرات.")
+                    Text("اختبر توافق الرنين وغفوة 5 دقائق مع هاتفك وطريقة تثبيت التطبيق.").foregroundStyle(Theme.secondaryInk)
                 }.listRowBackground(Theme.surface)
             }
 
-            Section("بياناتك") {
+            Section {
                 Label("تُحفظ التسجيلات والعناصر على جهازك.", systemImage: "iphone")
                 Label("يُرسل الصوت أو النص إلى Google Gemini لتحليله، مع وقت التسجيل والمنطقة الزمنية وأسماء المشاريع وأسلوب المساعد المختار.", systemImage: "network")
+            } header: {
+                Text("بياناتك").foregroundStyle(Theme.secondaryInk)
             }.font(.subheadline).listRowBackground(Theme.surface)
 
             Section {
@@ -191,7 +195,7 @@ struct SettingsView: View {
                             .foregroundStyle(Theme.ink)
                         Text("الإصدار \(appVersion) (\(appBuild))")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.secondaryInk)
                     }
                     Spacer()
                 }
@@ -206,14 +210,15 @@ struct SettingsView: View {
         .listRowSeparatorTint(Theme.border)
         .tint(Theme.action)
         .navigationTitle("الإعدادات")
+        .toolbarBackground(Theme.background, for: .navigationBar)
         .sheet(isPresented: $showingProjects) { ProjectsView() }
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.2"
     }
 
     private var appBuild: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "7"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "10"
     }
 }

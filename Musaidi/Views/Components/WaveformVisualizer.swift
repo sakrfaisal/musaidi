@@ -1,133 +1,57 @@
 import SwiftUI
 
+/// A level-driven spectrum. It owns no timer and remains still when the recorder is silent.
 struct AudioWaveformVisualizer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let recorder: AudioRecorder?
     private let explicitLevel: Float?
     private let explicitIsRecording: Bool
+    private let tint: Color
+    private static let weights: [CGFloat] = [0.13, 0.23, 0.38, 0.56, 0.36, 0.76, 0.49, 0.89, 0.62, 0.82, 1,
+                                           0.82, 0.62, 0.89, 0.49, 0.76, 0.36, 0.56, 0.38, 0.23, 0.13]
 
-    // 7-bar symmetrical bell curve multipliers
-    private static let multipliers: [CGFloat] = [0.38, 0.60, 0.82, 1.00, 0.82, 0.60, 0.38]
-    // Non-linear power exponents simulating frequency variance
-    private static let exponents: [Double] = [1.20, 1.05, 0.95, 0.85, 0.95, 1.05, 1.20]
-
-    @State private var ambientPhase: CGFloat = 0.0
-
-    private let barWidth: CGFloat = 4.5
-    private let barSpacing: CGFloat = 5.5
-    private let minHeight: CGFloat = 6.0
-    private let maxHeight: CGFloat = 38.0
-
-    init(recorder: AudioRecorder) {
+    init(recorder: AudioRecorder, tint: Color = Theme.action) {
         self.recorder = recorder
-        self.explicitLevel = nil
-        self.explicitIsRecording = false
+        explicitLevel = nil
+        explicitIsRecording = false
+        self.tint = tint
     }
-
-    init(level: Float, isRecording: Bool = true) {
-        self.recorder = nil
-        self.explicitLevel = level
-        self.explicitIsRecording = isRecording
+    init(level: Float, isRecording: Bool = true, tint: Color = Theme.action) {
+        recorder = nil
+        explicitLevel = level
+        explicitIsRecording = isRecording
+        self.tint = tint
     }
-
-    private var level: Float {
-        if let explicitLevel { return explicitLevel }
-        return recorder?.audioLevel ?? 0.0
-    }
-
-    private var isRecording: Bool {
-        if explicitLevel != nil { return explicitIsRecording }
-        return recorder?.isRecording ?? false
-    }
+    private var level: Float { explicitLevel ?? recorder?.audioLevel ?? 0 }
+    private var isRecording: Bool { explicitLevel != nil ? explicitIsRecording : recorder?.isRecording ?? false }
 
     var body: some View {
-        let currentLevel = level
-        HStack(spacing: barSpacing) {
-            ForEach(0..<7, id: \.self) { index in
-                Capsule()
-                    .fill(Color.white.opacity(index == 3 ? 1.0 : 0.88))
-                    .frame(width: barWidth, height: barHeight(for: index, level: currentLevel))
-                    .animation(
-                        reduceMotion ? nil : .spring(response: 0.14, dampingFraction: 0.65)
-                            .delay(Double(abs(index - 3)) * 0.015),
-                        value: currentLevel
-                    )
+        GeometryReader { proxy in
+            let availableHeight = min(proxy.size.height, 112)
+            let currentLevel = CGFloat(min(1, max(0, level)))
+            let amplitude = isRecording ? max(0.08, currentLevel) : 0
+            HStack(spacing: 5) {
+                ForEach(Self.weights.indices, id: \.self) { index in
+                    Capsule().fill(tint.opacity(0.4 + Double(Self.weights[index]) * 0.6))
+                        .frame(width: 4, height: max(5, availableHeight * Self.weights[index] * amplitude))
+                }
             }
-        }
-        .frame(height: maxHeight)
-        .accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
-                ambientPhase = 1.0
-            }
-        }
-    }
-
-    private func barHeight(for index: Int, level: Float) -> CGFloat {
-        guard isRecording else { return minHeight }
-
-        let multiplier = Self.multipliers[index]
-        let exponent = Self.exponents[index]
-
-        // Ambient undulating pulse when quiet
-        let ambientOffset = (sin(ambientPhase * .pi + CGFloat(index) * 0.8) * 0.12 + 0.12) * multiplier
-
-        // Dynamic level with non-linear power curve
-        let dynamicLevel = pow(Double(max(0.0, level)), exponent)
-        let combined = max(CGFloat(dynamicLevel) * multiplier, ambientOffset)
-
-        let clamped = min(max(combined, 0.0), 1.0)
-        return minHeight + (maxHeight - minHeight) * clamped
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: currentLevel)
+        }.accessibilityHidden(true)
     }
 }
 
+/// Retained for compatibility with existing previews; activity follows actual audio, without a loop.
 struct HeroBreathingHalo: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let recorder: AudioRecorder?
     private let explicitLevel: Float?
-    @State private var isBreathing = false
-
-    private let baseRed = Color(red: 0.85, green: 0.22, blue: 0.28)
-
-    init(recorder: AudioRecorder) {
-        self.recorder = recorder
-        self.explicitLevel = nil
-    }
-
-    init(level: Float) {
-        self.recorder = nil
-        self.explicitLevel = level
-    }
-
-    private var level: Float {
-        if let explicitLevel { return explicitLevel }
-        return recorder?.audioLevel ?? 0.0
-    }
-
+    init(recorder: AudioRecorder) { self.recorder = recorder; explicitLevel = nil }
+    init(level: Float) { recorder = nil; explicitLevel = level }
     var body: some View {
-        let currentLevel = CGFloat(level)
-        ZStack {
-            // Outer wide soft aura
-            RoundedRectangle(cornerRadius: 36)
-                .fill(baseRed)
-                .opacity(0.22 + 0.20 * Double(currentLevel) + (isBreathing ? 0.08 : 0.0))
-                .blur(radius: 18 + 8 * currentLevel)
-                .scaleEffect(1.03 + 0.04 * currentLevel + (isBreathing ? 0.02 : 0.0))
-
-            // Inner tight bloom
-            RoundedRectangle(cornerRadius: 32)
-                .fill(baseRed)
-                .opacity(0.38 + 0.25 * Double(currentLevel) + (isBreathing ? 0.06 : 0.0))
-                .blur(radius: 8 + 4 * currentLevel)
-                .scaleEffect(1.01 + 0.02 * currentLevel + (isBreathing ? 0.01 : 0.0))
-        }
-        .allowsHitTesting(false)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
-                isBreathing = true
-            }
-        }
+        let raw = explicitLevel ?? recorder?.audioLevel ?? 0
+        let level = CGFloat(raw.isFinite ? min(1, max(0, raw)) : 0)
+        Ellipse().fill(Theme.action.opacity(Double(level) * 0.12))
+            .blur(radius: 12).allowsHitTesting(false).accessibilityHidden(true)
     }
 }

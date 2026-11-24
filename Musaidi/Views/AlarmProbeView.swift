@@ -14,10 +14,10 @@ struct AlarmProbeView: View {
             Section {
                 Text("جرّب الرنين والغفوة على آيفونك قبل إضافة المنبّهات إلى التذكيرات.")
                 Text("منبّه واحد للاختبار فقط، وغفوته 5 دقائق. إيقافه لا يُكمل أي مهمة.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
-            Section("حالة المنبّه") {
+            Section {
                 LabeledContent("الإذن", value: permissionLabel)
                 LabeledContent("الحالة", value: stateLabel)
                 if let date = probe.snapshot.due {
@@ -29,9 +29,11 @@ struct AlarmProbeView: View {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     }
                 }
+            } header: {
+                Text("حالة المنبّه").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
-            Section("اختبار الرنين") {
+            Section {
                 Button("منبّه بعد دقيقتين") {
                     Task { await probe.schedule(due: Date().addingTimeInterval(120)) }
                 }.disabled(!canSchedule)
@@ -42,17 +44,21 @@ struct AlarmProbeView: View {
                 Button("إلغاء منبّه الاختبار", role: .destructive) { probe.cancel() }
                     .disabled(probe.isBusy || probe.snapshot.state == .absent)
                 if probe.isBusy { ProgressView("جارٍ التحقق من النظام") }
-                if let error = probe.error { Text(error).foregroundStyle(.red) }
-                if let message = probe.message { Text(message).foregroundStyle(.secondary) }
+                if let error = probe.error { Text(error).foregroundStyle(Theme.danger) }
+                if let message = probe.message { Text(message).foregroundStyle(Theme.secondaryInk) }
+            } header: {
+                Text("اختبار الرنين").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
-            Section("خطوات التجربة") {
+            Section {
                 Text("1. اضغط «منبّه بعد دقيقتين» واسمح بالمنبّهات عند الطلب.")
                 Text("2. فعّل الصامت والتركيز، ثم اقفل الشاشة وانتظر الرنين.")
                 Text("3. اختر الغفوة وانتظر 5 دقائق. افتح التطبيق خلالها للتحقق من بقاء الغفوة، ثم اقفل الشاشة.")
                 Text("4. جرّب الغفوة مرة ثانية ثم الإيقاف. يجب ألا يعاود الرنين بعد الإيقاف.")
                 Text("5. كرّر الاختبار والتطبيق مغلق، ثم جرّب إلغاء منبّه قبل موعده.")
-                Text("فتح هذه الصفحة أو تحديث حالتها لا يعيد جدولة المنبّه.").foregroundStyle(.secondary)
+                Text("فتح هذه الصفحة أو تحديث حالتها لا يعيد جدولة المنبّه.").foregroundStyle(Theme.secondaryInk)
+            } header: {
+                Text("خطوات التجربة").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
         }
         .navigationTitle("تجربة المنبّه")

@@ -6,6 +6,7 @@ struct ProjectsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Project.name) private var projects: [Project]
+    @Query private var items: [SavedItem]
     @State private var name = ""
     @State private var deleting: Project?
     @State private var showingDelete = false
@@ -19,7 +20,7 @@ struct ProjectsView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("اسم المشروع، مثل لمسة", text: $name)
+                    TextField("اسم المشروع", text: $name)
                         .font(.body)
                         .foregroundStyle(Theme.ink)
                         .onSubmit {
@@ -41,10 +42,10 @@ struct ProjectsView: View {
                     if let message {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.circle.fill")
-                                .foregroundStyle(.red)
+                                .foregroundStyle(Theme.danger)
                             Text(message)
                                 .font(.footnote)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(Theme.danger)
                         }
                     }
                 } header: {
@@ -60,7 +61,7 @@ struct ProjectsView: View {
                                 .foregroundStyle(Theme.blue.opacity(0.8))
                             Text("أضف أسماء مشاريعك هنا. لن ننشئ مشاريع تلقائيًا.")
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.secondaryInk)
                         }
                         .padding(.vertical, 8)
                     }
@@ -71,9 +72,11 @@ struct ProjectsView: View {
                                 .font(.headline)
                                 .foregroundStyle(Theme.blue)
 
-                            Text(project.name)
-                                .font(.body)
-                                .foregroundStyle(Theme.ink)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(project.name).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
+                                Text("\(items.filter { $0.isReady && $0.project == project.name }.count.formatted(.number.locale(Theme.locale))) عناصر")
+                                    .font(.caption).foregroundStyle(Theme.secondaryInk)
+                            }
 
                             Spacer()
 
@@ -96,7 +99,7 @@ struct ProjectsView: View {
                 } footer: {
                     Text("حذف اسم المشروع يُبقي عناصره تحت «بدون مشروع».")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.secondaryInk)
                 }
                 .listRowBackground(Theme.surface)
             }
@@ -104,6 +107,7 @@ struct ProjectsView: View {
             .background(Theme.background.ignoresSafeArea())
             .listRowSeparatorTint(Theme.border)
             .navigationTitle("المشاريع")
+            .toolbarBackground(Theme.background, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

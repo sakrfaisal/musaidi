@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AVFoundation
 @testable import Musaidi
 
 // MARK: - Haptics, Audio Metering, and VoiceOver Test Suite
@@ -148,12 +149,28 @@ import Foundation
         Earcons.lastPlayedSound = nil
         Earcons.playSuccess()
         #expect(Earcons.lastPlayedSound == .success)
-        #expect(Earcons.successSoundID == 1025)
+        #expect(Earcons.successSoundID != nil)
 
         Earcons.lastPlayedSound = nil
         Earcons.playWarning()
         #expect(Earcons.lastPlayedSound == .warning)
         #expect(Earcons.warningSoundID == 1053)
+    }
+
+    @Test func testBundledSuccessSoundIsBriefQuietAndDecodable() throws {
+        let url = try #require(Earcons.successSoundURL)
+        let file = try AVAudioFile(forReading: url)
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        #expect(duration >= 0.06 && duration <= 0.3)
+        #expect(file.processingFormat.channelCount == 1)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let channel = try #require(buffer.floatChannelData?[0])
+        let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+        let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
+        #expect(peak > 0.01 && peak <= 0.15)
+        #expect(abs(samples[0]) < 0.001)
+        #expect(abs(samples[samples.count - 1]) < 0.001)
     }
 
     @Test func testHapticsDefaultsAndPersistence() {
@@ -191,6 +208,8 @@ import Foundation
 
         Earcons.lastPlayedSound = nil
         Earcons.playRecordStart()
+        #expect(Earcons.lastPlayedSound == nil)
+        Earcons.playSuccess()
         #expect(Earcons.lastPlayedSound == nil)
 
         Earcons.resetOverride()

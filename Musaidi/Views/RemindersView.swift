@@ -4,8 +4,8 @@ import MusaidiCore
 
 struct RemindersView: View {
     enum AlertFilter: String, CaseIterable, Identifiable {
-        case all = "الكل"
-        case reminders = "التذكيرات"
+        case all = "كل المواعيد"
+        case reminders = "إشعارات"
         case alarms = "المنبّهات"
         var id: String { rawValue }
     }
@@ -25,6 +25,38 @@ struct RemindersView: View {
 
     private var isSearching: Bool {
         !searchText.trimmed.isEmpty
+    }
+
+    private var hasActiveFilters: Bool { alertFilter != .all || selectedProject != nil }
+
+    private var filterSummary: String {
+        var labels: [String] = []
+        if alertFilter != .all { labels.append(alertFilter.rawValue) }
+        if let selectedProject { labels.append(selectedProject.isEmpty ? "بدون مشروع" : selectedProject) }
+        return labels.joined(separator: " · ")
+    }
+
+    private func clearFilters() { alertFilter = .all; selectedProject = nil }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("طريقة التنبيه", selection: $alertFilter) {
+                ForEach(AlertFilter.allCases) { filter in Text(filter.rawValue).tag(filter) }
+            }
+            Picker("المشروع", selection: $selectedProject) {
+                Text("كل المشاريع").tag(nil as String?)
+                Text("بدون مشروع").tag("" as String?)
+                ForEach(projects) { project in Text(project.name).tag(project.name as String?) }
+            }
+            if hasActiveFilters {
+                Button("مسح التصفية", systemImage: "xmark") { clearFilters() }
+            }
+        } label: {
+            Label("تصفية", systemImage: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+        }
+        .musaidiTouchTarget()
+        .accessibilityLabel("تصفية المواعيد")
+        .accessibilityValue(hasActiveFilters ? filterSummary : "كل طرق التنبيه والمشاريع")
     }
 
     private func reminders() -> [SavedItem] {
@@ -61,31 +93,56 @@ struct RemindersView: View {
         }
     }
 
+    private struct ReminderGroup: Identifiable {
+        let title: String
+        let items: [SavedItem]
+        var id: String { title }
+    }
+
+    private func groupedReminders(now: Date) -> [ReminderGroup] {
+        let visible = reminders()
+        if finished { return [ReminderGroup(title: "مكتملة", items: visible)] }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let groups = [
+            ReminderGroup(title: "متأخر", items: visible.filter { ($0.due ?? .distantFuture) < now }),
+            ReminderGroup(title: "اليوم", items: visible.filter {
+                guard let due = $0.due else { return false }
+                return due >= now && calendar.isDate(due, inSameDayAs: now)
+            }),
+            ReminderGroup(title: "القادم", items: visible.filter {
+                guard let due = $0.due else { return false }
+                return due >= now && !calendar.isDate(due, inSameDayAs: now)
+            })
+        ]
+        return groups.filter { !$0.items.isEmpty }
+    }
+
     var body: some View {
         let now = Date()
         let updates = [now] + items.filter { $0.isReady && $0.kind == .reminder && $0.completedAt == nil }
             .compactMap(\.due).filter { $0 > now }.sorted()
-        TimelineView(.explicit(updates)) { _ in
+        TimelineView(.explicit(updates)) { context in
+            let groups = groupedReminders(now: context.date)
             List {
                 Picker("عرض التذكيرات", selection: $finished) {
                     Text("غير المكتملة").tag(false)
-                    Text("المنتهية").tag(true)
+                    Text("المكتملة").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 2, trailing: 0))
+                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 2, trailing: 20))
+                .listRowSeparator(.hidden)
 
-                Picker("نوع التنبيه", selection: $alertFilter) {
-                    ForEach(AlertFilter.allCases) { filter in
-                        Text(filter.rawValue).tag(filter)
+                if hasActiveFilters {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(filterSummary).font(.subheadline).foregroundStyle(Theme.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button("مسح") { clearFilters() }.font(.subheadline).musaidiTouchTarget()
                     }
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
-
-                if !projects.isEmpty {
-                    ProjectFilterBar(projects: projects, selectedProject: $selectedProject)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
 
                 if reminders().isEmpty {
@@ -99,21 +156,24 @@ struct RemindersView: View {
                         .listRowSeparator(.hidden)
                     } else {
                         EmptyState(
-                            title: finished ? "لا تذكيرات منتهية" : "ما عندك تذكيرات غير مكتملة",
-                            message: selectedProject != nil
-                                ? "لا توجد تذكيرات لهذا المشروع حاليًا."
-                                : "أضف تذكيرًا بصوتك أو بالكتابة من الرئيسية.",
+                            title: hasActiveFilters ? "لا مواعيد تطابق التصفية" : finished ? "لا مواعيد مكتملة" : "لا مواعيد غير مكتملة",
+                            message: hasActiveFilters
+                                ? "غيّر التصفية أو امسحها لعرض بقية المواعيد."
+                                : "أضف تذكيرًا بصوتك أو بالكتابة من تبويب الآن.",
                             symbol: "bell"
                         )
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
                 } else {
-                    ForEach(reminders()) { item in
+                    ForEach(groups) { group in
+                        Section {
+                    ForEach(group.items) { item in
                         ItemRow(item: item, onSelect: {
                             selectedItemForDetail = item
                         })
-                            .listRowBackground(Theme.surface)
+                            .listRowBackground(Theme.background)
+                            .listRowInsets(Theme.rowInsets)
                             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                 if !finished && item.completedAt == nil {
                                     Button {
@@ -145,13 +205,22 @@ struct RemindersView: View {
                                 }
                             }
                     }
+                        } header: {
+                Text(group.title).foregroundStyle(Theme.secondaryInk)
+            }
+                    }
                 }
             }
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .listRowSeparatorTint(Theme.border)
+            .headerProminence(.increased)
+            .textCase(nil)
         }
-        .navigationTitle("التذكيرات")
+        .navigationTitle("المواعيد")
+        .toolbar { ToolbarItem(placement: .topBarLeading) { filterMenu } }
+        .toolbarBackground(Theme.background, for: .navigationBar)
         .searchable(
             text: $searchText,
             placement: .navigationBarDrawer(displayMode: .automatic),
@@ -176,7 +245,7 @@ struct RemindersView: View {
                 ItemDetailView(item: item)
             }
         }
-        .onChange(of: store.selectedReminderID) { _, id in
+        .onChange(of: store.selectedReminderID, initial: true) { _, id in
             if let id, let item = items.first(where: { $0.id == id }) {
                 if item.completedAt != nil {
                     finished = true

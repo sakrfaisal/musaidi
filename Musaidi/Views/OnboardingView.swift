@@ -74,9 +74,9 @@ struct OnboardingView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.action)
 
-                Text("صُمم ليفهم كلامك الطبيعي ولهجاتك المحلية، ويحوّل صوتك إلى تذكيرات ومهام وملاحظات مرتّبة بكل خصوصية.")
+                Text("تحدث أو اكتب. يحفظ مساعدي ما في بالك على جهازك، ويستعين بـ Gemini لترتيبه.")
                     .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .multilineTextAlignment(.center)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
@@ -93,7 +93,7 @@ struct OnboardingView: View {
             OnboardingFeatureRow(
                 icon: "waveform.and.mic",
                 title: "تسجيل صوتي فوري بالعامية والفصحى",
-                description: "تحدث بعفويتك وبأي لهجة عربية، وسيفهم مساعدي مقصدك ويرتبه فورًا."
+                description: "تحدث بلغتك الطبيعية، ثم راجع ما يحتاج توضيحاً قبل الحفظ."
             )
 
             OnboardingFeatureRow(
@@ -104,14 +104,14 @@ struct OnboardingView: View {
 
             OnboardingFeatureRow(
                 icon: "lock.shield",
-                title: "خصوصية تامة وحفظ محلي أولاً",
-                description: "بياناتك وتسجيلاتك الصوتية تُحفظ على جهازك أولاً بأعلى معايير الأمان والخصوصية."
+                title: "حفظ على جهازك أولاً",
+                description: "يُحفظ المصدر محلياً، ثم يُرسل الصوت أو النص إلى Google Gemini للفهم عند توفر الاتصال."
             )
 
             OnboardingFeatureRow(
                 icon: "calendar.badge.clock",
                 title: "فهم تعبيرات الوقت الطبيعية",
-                description: "يفهم تعبيراتك مثل «عقب العصر»، «بكرة الصبح»، أو «الخميس الجاي» ويضبط مواعيدك بدقة."
+                description: "يفهم تعبيراتك مثل «عقب العصر»، «بكرة الصبح»، أو «الخميس الجاي» ويطلب منك مراجعة الموعد عندما يحتاج توضيحاً."
             )
         }
         .padding(16)
@@ -137,7 +137,7 @@ struct OnboardingView: View {
 
                 Text("توضيح مسبق قبل طلب إذن النظام، نطلب فقط ما يلزم لتسجيل صوتك وتنبيهك.")
                     .font(.footnote)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineSpacing(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,7 +204,7 @@ struct OnboardingView: View {
 
                 Text(description)
                     .font(.caption)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -388,7 +388,7 @@ private struct OnboardingFeatureRow: View {
 
                 Text(description)
                     .font(.caption)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Theme.secondaryInk)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }

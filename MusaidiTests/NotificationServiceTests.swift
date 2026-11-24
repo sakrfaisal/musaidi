@@ -12,7 +12,7 @@ final class MockNotificationCenter: NotificationCenterManaging {
     var requestAuthResult: Bool = true
     var requests: [UNNotificationRequest] = []
     var registeredCategories: Set<UNNotificationCategory> = []
-    var removeAllDeliveredCallsCount = 0
+    var delivered = Set<String>()
     var removePendingCallsCount = 0
     var removeDeliveredCallsCount = 0
     var addedRequests: [UNNotificationRequest] = []
@@ -42,11 +42,8 @@ final class MockNotificationCenter: NotificationCenterManaging {
     }
 
     func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        delivered.subtract(identifiers)
         removeDeliveredCallsCount += 1
-    }
-
-    func removeAllDeliveredNotifications() {
-        removeAllDeliveredCallsCount += 1
     }
 
     func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
@@ -80,20 +77,24 @@ final class MockNotificationCenter: NotificationCenterManaging {
         #expect(snoozeAction.options.isEmpty)
     }
 
-    @Test func pruningDeliveredNotificationsBeforeCapacityEvaluation() async throws {
+    @Test func schedulingAndReconciliationKeepDeliveredReminders() async throws {
         let mockCenter = MockNotificationCenter()
         let service = NotificationService(center: mockCenter)
         let id = UUID()
         let due = Date().addingTimeInterval(3600)
 
-        #expect(mockCenter.removeAllDeliveredCallsCount == 0)
+        let previous = UUID()
+        mockCenter.delivered = [previous.uuidString]
         try await service.schedule(id: id, title: "شراء قهوة", due: due)
-        #expect(mockCenter.removeAllDeliveredCallsCount == 1)
+        #expect(mockCenter.delivered == [previous.uuidString])
         #expect(mockCenter.addedRequests.count == 1)
         #expect(mockCenter.addedRequests.first?.content.categoryIdentifier == NotificationService.reminderCategoryIdentifier)
 
         await service.reconcile(keeping: [id])
-        #expect(mockCenter.removeAllDeliveredCallsCount == 2)
+        #expect(mockCenter.delivered == [previous.uuidString])
+        mockCenter.delivered.insert(id.uuidString)
+        service.cancel(id: previous)
+        #expect(mockCenter.delivered == [id.uuidString])
     }
 
     @Test func capacityLimitEnforcedAt60() async throws {

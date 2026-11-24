@@ -31,7 +31,6 @@ protocol NotificationCenterManaging: AnyObject {
     func add(_ request: UNNotificationRequest) async throws
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
     func removeDeliveredNotifications(withIdentifiers identifiers: [String])
-    func removeAllDeliveredNotifications()
     func setNotificationCategories(_ categories: Set<UNNotificationCategory>)
 }
 
@@ -99,7 +98,6 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
     }
 
     private func scheduleNotification(id: UUID, title: String, due: Date) async throws {
-        center.removeAllDeliveredNotifications()
         var status = await center.authorizationStatus()
         if status == .notDetermined {
             _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
@@ -137,7 +135,6 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
     }
 
     func reconcile(keeping ids: Set<UUID>) async {
-        center.removeAllDeliveredNotifications()
         let keep = Set(ids.map(\.uuidString))
         let pending = await center.pendingNotificationRequests()
         center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { !keep.contains($0) })

@@ -128,7 +128,9 @@ import MusaidiCore
         #expect(dumped.contains("لحفظ الأفكار والمهام بالعربية"))
         #expect(dumped.contains("تسجيل صوتي فوري بالعامية والفصحى"))
         #expect(dumped.contains("استخراج ذكي للملاحظات وقوائم المهام"))
-        #expect(dumped.contains("خصوصية تامة وحفظ محلي أولاً"))
+        #expect(dumped.contains("حفظ على جهازك أولاً"))
+        #expect(dumped.contains("Google Gemini"))
+        #expect(!dumped.contains("خصوصية تامة"))
         #expect(dumped.contains("فهم تعبيرات الوقت الطبيعية"))
         #expect(dumped.contains("ابدأ استخدام مساعدي"))
 

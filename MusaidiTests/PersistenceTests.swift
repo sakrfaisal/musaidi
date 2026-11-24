@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import SwiftData
 import Testing
 import SwiftUI
@@ -192,6 +193,75 @@ import MusaidiCore
         #expect(sorted.map(\.id) == [newer.id, older.id])
     }
 
+    private func writeRecording(to url: URL, seconds: Double) throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let frames = AVAudioFrameCount(16_000 * seconds)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let channel = try #require(buffer.floatChannelData)[0]
+        for index in 0..<Int(frames) { channel[index] = Float(sin(Double(index) / 8)) * 0.1 }
+        let settings: [String: Any] = url.pathExtension == "m4a"
+            ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000,
+               AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000]
+            : format.settings
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        try file.write(from: buffer)
+    }
+
+    @Test func shortAACAndInterruptionsRespectIntent() async throws {
+        let (store, _) = try makeStore()
+        store.suspend()
+        for (seconds, reason, expected): (Double, RecordingEnd, CaptureState) in [
+            (1, .submitted, .queued), (2, .submitted, .queued), (1, .durationLimit, .queued),
+            (1, .interrupted, .review), (1, .failed, .review), (0.1, .submitted, .review)
+        ] {
+            let id = UUID()
+            let filename = AudioFiles.filename(for: id)
+            let url = try AudioFiles.url(for: filename)
+            defer { try? AudioFiles.remove(filename) }
+            try writeRecording(to: url, seconds: seconds)
+            let capture = Capture(id: id, audioFilename: filename, state: .recording)
+            store.context.insert(capture)
+            try store.context.save()
+            store.recordingID = id
+            store.recorder.onFinish?(reason)
+            store.recorder.onFinish?(.submitted)
+            #expect(capture.state == expected)
+            await store.processQueue() // Finish the offline handoff before the next independent recording.
+            #expect(FileManager.default.fileExists(atPath: url.path))
+        }
+        let filename = AudioFiles.filename(for: UUID())
+        try Data(repeating: 0xff, count: 20_000).write(to: AudioFiles.url(for: filename))
+        defer { try? AudioFiles.remove(filename) }
+        let interrupted = Capture(audioFilename: filename, state: .review)
+        store.context.insert(interrupted)
+        try store.context.save()
+        store.retry(interrupted)
+        #expect(interrupted.state == .review)
+        #expect(store.errorMessage != nil)
+    }
+
+    @Test func discardRestoresEntirePendingReview() throws {
+        let (store, _) = try makeStore()
+        let capture = Capture(text: "الأصل", state: .review)
+        capture.message = "السؤال السابق"
+        let draft = ItemDraft(transcript: "الأصل", kind: .note, title: "الدخول", project: nil, due: nil)
+        capture.reviewDraftData = try JSONEncoder().encode(draft)
+        store.context.insert(capture)
+        try store.context.save()
+        let snapshot = ReviewSnapshot(capture)
+        var modified = draft
+        modified.title = "معدّل"
+        store.rememberReview(id: capture.id, draft: modified)
+        capture.reviewData = try JSONEncoder().encode([ReviewTurn(question: "متى؟", answer: "غداً", answeredAt: Date(), draft: modified)])
+        capture.proposalData = Data("{}".utf8)
+        capture.message = "السؤال الجديد"
+        try store.restoreReview(id: capture.id, snapshot: snapshot)
+        #expect(ReviewSnapshot(capture) == snapshot)
+        #expect(store.reviewDraft(capture.id) == draft)
+        #expect(capture.text == "الأصل")
+    }
+
     @Test func testRecordingFinishMaintainsContinuousThinkingState() async throws {
         let schema = Schema([Capture.self, SavedItem.self, Project.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
@@ -215,8 +285,7 @@ import MusaidiCore
         let id = UUID()
         let filename = "\(id.uuidString).wav"
         let url = try AudioFiles.url(for: filename)
-        // Create dummy audio file >= 16_044 bytes
-        try Data(repeating: 0x55, count: 20_000).write(to: url)
+        try writeRecording(to: url, seconds: 1)
         defer { try? AudioFiles.remove(filename) }
 
         let capture = Capture(id: id, audioFilename: filename, state: .recording)
@@ -227,7 +296,7 @@ import MusaidiCore
         store.recordingID = id
 
         // Synchronously trigger finish
-        store.recorder.onFinish?(true)
+        store.recorder.onFinish?(.submitted)
 
         // IMMEDIATELY assert synchronous transition (The Anti-Flicker Guarantee):
         #expect(store.isFinishingRecording)
@@ -620,9 +689,17 @@ private enum PreviousAssistantSchema: VersionedSchema {
             #expect(item.title == "محفوظ سابقًا"); #expect(item.notes == "- [x] منجز")
             #expect(item.transcript == "تفريغ أصلي"); #expect(item.editData == nil)
             #expect(item.audioFilename == nil)
-            item.editData = try JSONEncoder().encode(ContentSession(baseline: item.draft, command: "تحسين"))
+            let legacyDraft: [String: Any] = ["kind": "note", "title": "قديم", "transcript": "تفريغ أصلي"]
+            item.editData = try JSONSerialization.data(withJSONObject: [
+                "baseline": legacyDraft, "command": "تحسين", "history": [], "requestedAt": 0
+            ])
+            let capture = try #require(try store.capture(id))
+            capture.reviewData = try JSONSerialization.data(withJSONObject: [
+                ["draft": legacyDraft, "question": "السؤال", "answer": "الرد", "answeredAt": 0]
+            ])
+            capture.reviewDraftData = try JSONSerialization.data(withJSONObject: legacyDraft)
             store.toggleChecklist(item, line: 0)
-            store.rememberReview(id: id, draft: item.draft)
+            try store.context.save()
         }
         do {
             let schema = Schema([Capture.self, SavedItem.self, Project.self])
@@ -632,6 +709,9 @@ private enum PreviousAssistantSchema: VersionedSchema {
             #expect(item.notes == "- [ ] منجز")
             #expect(store.contentSession(item)?.command == "تحسين")
             #expect(store.reviewDraft(id)?.transcript == "تفريغ أصلي")
+            #expect(store.reviewDraft(id)?.alertType == .notification)
+            #expect(store.reviewTurns(id: id).first?.draft.alertType == .notification)
+            #expect(store.contentSession(item)?.baseline.alertType == .notification)
         }
     }
 }

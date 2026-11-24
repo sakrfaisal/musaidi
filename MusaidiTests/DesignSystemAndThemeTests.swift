@@ -75,18 +75,45 @@ import MusaidiCore
         let actionDark = actionColor.resolvedColor(with: darkTraits)
         let onActionDark = onActionColor.resolvedColor(with: darkTraits)
 
-        // In light mode: action is rich petrol teal, onAction is pure white
+        // The warm light action uses white, while the peach dark action needs dark ink.
         var whiteL: CGFloat = 0, alphaL: CGFloat = 0
         onActionLight.getWhite(&whiteL, alpha: &alphaL)
         #expect(whiteL >= 0.99)
 
-        // In dark mode: onAction is deep charcoal
+        // In dark mode: onAction is warm, near-black ink.
         var rOD: CGFloat = 0, gOD: CGFloat = 0, bOD: CGFloat = 0, aOD: CGFloat = 0
         onActionDark.getRed(&rOD, green: &gOD, blue: &bOD, alpha: &aOD)
         #expect(rOD < 0.20 && gOD < 0.20 && bOD < 0.20)
     }
 
     // MARK: - AppAppearance Enumeration Tests
+
+    @Test func semanticTextHasReadableContrastInBothAppearances() {
+        let foregrounds = [Theme.ink, Theme.secondaryInk, Theme.action, Theme.success, Theme.warning, Theme.danger]
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for foreground in foregrounds {
+                for background in [Theme.background, Theme.surface] {
+                    #expect(contrast(foreground, background, traits: traits) >= 4.5)
+                }
+            }
+            #expect(contrast(Theme.onAction, Theme.action, traits: traits) >= 4.5)
+        }
+    }
+
+    private func contrast(_ foreground: Color, _ background: Color, traits: UITraitCollection) -> Double {
+        func luminance(_ color: Color) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            func linear(_ channel: CGFloat) -> Double {
+                let value = Double(channel)
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        let values = [luminance(foreground), luminance(background)].sorted()
+        return (values[1] + 0.05) / (values[0] + 0.05)
+    }
 
     @Test func testAppAppearanceCasesAndSymbols() {
         let cases = AppAppearance.allCases

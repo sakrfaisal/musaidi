@@ -43,6 +43,34 @@ enum CaptureState: String {
     }
 }
 
+/// Only the mutable contents of a pending review belong to an editor session.
+struct ReviewSnapshot: Equatable {
+    let draft: Data?
+    let proposal: Data?
+    let turns: Data?
+    let message: String?
+
+    init(_ capture: Capture) {
+        draft = capture.reviewDraftData
+        proposal = capture.proposalData
+        turns = capture.reviewData
+        message = capture.message
+    }
+}
+
+extension Capture {
+    var reviewReadError: String? {
+        do {
+            let decoder = JSONDecoder()
+            if let reviewDraftData { _ = try decoder.decode(ItemDraft.self, from: reviewDraftData) }
+            if let reviewData { _ = try decoder.decode([ReviewTurn].self, from: reviewData) }
+            return nil
+        } catch {
+            return "تعذّرت قراءة مسودة المراجعة. ما زالت بياناتها ومصدرها محفوظين."
+        }
+    }
+}
+
 @Model final class SavedItem {
     @Attribute(.unique) var id: UUID
     var createdAt: Date

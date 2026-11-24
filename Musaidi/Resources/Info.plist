@@ -9,8 +9,8 @@
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3.2</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>1.4.5</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>يستخدم مساعدي الميكروفون لحفظ تسجيلك محليًا ثم إرساله إلى Gemini لفهم تذكيرك أو فكرتك أو ملاحظتك.</string>
 <key>NSAlarmKitUsageDescription</key><string>يستخدم مساعدي المنبّهات ليرن في الموعد الذي تختاره، حتى مع الصامت والتركيز، مع غفوة لمدة 5 دقائق.</string>

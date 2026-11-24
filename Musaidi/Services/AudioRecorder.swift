@@ -25,6 +25,12 @@ public enum AudioMeterNormalizer {
 
 // MARK: - Audio Recorder Service
 
+enum RecordingEnd {
+    case submitted, durationLimit, interrupted, failed
+
+    var shouldSend: Bool { self == .submitted || self == .durationLimit }
+}
+
 @MainActor @Observable final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
     private var interruptionObserver: NSObjectProtocol?
@@ -33,7 +39,7 @@ public enum AudioMeterNormalizer {
     private(set) var audioLevel: Float = 0.0
     private var timer: Timer?
     private var didWarnApproachingLimit = false
-    var onFinish: ((Bool) -> Void)?
+    var onFinish: ((RecordingEnd) -> Void)?
 
     func permission() async -> Bool { await AVAudioApplication.requestRecordPermission() }
 
@@ -72,7 +78,7 @@ public enum AudioMeterNormalizer {
             ) { [weak self] notification in
                 guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                       type == AVAudioSession.InterruptionType.began.rawValue else { return }
-                MainActor.assumeIsolated { self?.stop() }
+                MainActor.assumeIsolated { self?.stop(.interrupted) }
             }
         } catch {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -95,14 +101,14 @@ public enum AudioMeterNormalizer {
         }
     }
 
-    func stop() {
+    func stop(_ reason: RecordingEnd = .submitted) {
         guard isRecording else { return }
         // stop() closes the file; also finish explicitly for interruptions, which omit the delegate callback.
         recorder?.stop()
-        finish(success: true)
+        finish(reason)
     }
 
-    private func finish(success: Bool) {
+    private func finish(_ reason: RecordingEnd) {
         guard isRecording else { return }
         isRecording = false
         timer?.invalidate()
@@ -113,24 +119,24 @@ public enum AudioMeterNormalizer {
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
         interruptionObserver = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        if success {
+        if reason.shouldSend {
             Haptics.playRecordStop()
         } else {
             Haptics.playWarning()
         }
-        onFinish?(success)
+        onFinish?(reason)
     }
 
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         Task { @MainActor [weak self] in
             guard let self, self.recorder === recorder else { return }
-            finish(success: flag)
+            finish(flag ? .durationLimit : .failed)
         }
     }
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
         Task { @MainActor [weak self] in
             guard let self, self.recorder === recorder else { return }
-            finish(success: false)
+            finish(.failed)
         }
     }
 }

@@ -53,7 +53,7 @@ struct CustomSnoozeSheet: View {
 
                     if let error = store.errorMessage {
                         Text(error)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.danger)
                             .font(.footnote)
                     }
                 }

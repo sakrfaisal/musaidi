@@ -202,7 +202,16 @@ public enum Earcons {
 
     public static let recordStartSoundID: SystemSoundID = 1113 // begin_record.caf
     public static let recordStopSoundID: SystemSoundID = 1114  // end_record.caf
-    public static let successSoundID: SystemSoundID = 1025     // payment_success.caf
+    public static let successSoundURL = Bundle.main.url(forResource: "save-confirmation", withExtension: "wav")
+    /// Cache one app-owned, quiet confirmation for the process lifetime.
+    public static let successSoundID: SystemSoundID? = {
+        guard let successSoundURL else { return nil }
+        var soundID: SystemSoundID = 0
+        guard AudioServicesCreateSystemSoundID(successSoundURL as CFURL, &soundID) == kAudioServicesNoError else {
+            return nil
+        }
+        return soundID
+    }()
     public static let warningSoundID: SystemSoundID = 1053     // buzz.caf
 
     public static func playRecordStart() {
@@ -214,7 +223,14 @@ public enum Earcons {
     }
 
     public static func playSuccess() {
-        play(successSoundID, type: .success)
+        guard isEnabled else { return }
+        #if DEBUG
+        lastPlayedSound = .success
+        #endif
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        // Missing audio must never block a save or fall back to the old loud tone.
+        if let successSoundID { AudioServicesPlaySystemSound(successSoundID) }
+        #endif
     }
 
     public static func playWarning() {
