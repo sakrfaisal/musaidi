@@ -1,0 +1,3 @@
+/* iOS display name; base Info.plist stays ASCII for older SideStore App ID registration. */
+"CFBundleDisplayName" = "مساعدي";
+"CFBundleName" = "مساعدي";

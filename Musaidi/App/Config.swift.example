@@ -1,0 +1,17 @@
+import Foundation
+
+enum Config {
+    // Personal build only. Keep your real key out of source control.
+    static let geminiAPIKey = "YOUR_GEMINI_API_KEY"
+    static let geminiBackupAPIKey = ""
+    static let geminiAttemptTimeout: TimeInterval = 25
+    static let geminiModel = "gemini-3.1-flash-lite"
+    static var geminiAPIKeys: [String] {
+        [geminiAPIKey, geminiBackupAPIKey]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.contains("YOUR_") }
+    }
+    static var isConfigured: Bool {
+        !geminiAPIKeys.isEmpty
+    }
+}

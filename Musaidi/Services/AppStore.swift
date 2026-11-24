@@ -1,0 +1,810 @@
+import Foundation
+import SwiftData
+import Observation
+import MusaidiCore
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Background Task Management (R-07)
+
+public protocol BackgroundTaskManaging: Sendable {
+    func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+#if canImport(UIKit)
+public final class ApplicationBackgroundTaskManager: BackgroundTaskManaging, @unchecked Sendable {
+    public init() {}
+    public func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expirationHandler)
+            }
+        } else {
+            return DispatchQueue.main.sync {
+                UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expirationHandler)
+            }
+        }
+    }
+    public func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                UIApplication.shared.endBackgroundTask(identifier)
+            }
+        } else {
+            DispatchQueue.main.sync {
+                UIApplication.shared.endBackgroundTask(identifier)
+            }
+        }
+    }
+}
+#endif
+
+public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked Sendable {
+    public init() {}
+    public func beginBackgroundTask(name: String?, expirationHandler: (@Sendable () -> Void)?) -> UIBackgroundTaskIdentifier {
+        .invalid
+    }
+    public func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {}
+}
+
+@MainActor @Observable final class AppStore: ItemRepository {
+    typealias ProposalProvider = @MainActor (CaptureInput, [String], AssistantPersona, @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> Proposal
+    typealias AnalysisProvider = @MainActor (CaptureInput, [String], AssistantPersona) async throws -> AnalysisResult
+    typealias ContentEditProvider = @MainActor (CaptureInput, ItemDraft) async throws -> ContentEdit
+    @ObservationIgnored private let analysisProvider: AnalysisProvider?
+    @ObservationIgnored private let contentEditProvider: ContentEditProvider?
+    typealias LegacyProposalProvider = @MainActor (CaptureInput, [String], @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> Proposal
+    @ObservationIgnored private let container: ModelContainer
+    @ObservationIgnored let context: ModelContext
+    let recorder = AudioRecorder()
+    let playback = AudioPlaybackCoordinator()
+    @ObservationIgnored private var isForeground = true
+    let connectivity: Connectivity
+    @ObservationIgnored private let notifications: any ReminderScheduling
+    @ObservationIgnored private let backgroundTaskManager: any BackgroundTaskManaging
+    @ObservationIgnored private var backgroundTaskExpired = false
+    @ObservationIgnored private let proposalProvider: ProposalProvider
+    @ObservationIgnored private let usesLiveAnalysis: Bool
+    @ObservationIgnored private let hasAPIConfiguration: Bool
+    @ObservationIgnored var recordingID: UUID?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    private(set) var isAssisting = false
+    private var editRecordingID: UUID?
+    private var editAudioFilename: String?
+    private(set) var isProcessing = false
+    private(set) var isSaving = false
+    private(set) var isStartingRecording = false
+    private(set) var isFinishingRecording = false
+    private(set) var isRestoring = false
+    var errorMessage: String? { didSet { errorOffersSettings = false } }
+    var errorOffersSettings = false
+    var successID: UUID?
+    var selectedReminderID: UUID?
+    var isBusy: Bool { isProcessing || isSaving || isStartingRecording || isRestoring || isAssisting || isFinishingRecording }
+    // Capturing is independent of the network worker. Database mutations remain on MainActor.
+    var canAcceptCapture: Bool { !isStartingRecording && !isRestoring && !isAssisting && !isFinishingRecording }
+    /// User-facing thinking state: active analysis, local persistence, or recording finalization.
+    var isThinking: Bool { isProcessing || isSaving || isFinishingRecording }
+
+    var persona: AssistantPersona {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: AssistantPersona.storageKey),
+                  let p = AssistantPersona(rawValue: raw) else {
+                return .default
+            }
+            return p
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: AssistantPersona.storageKey)
+        }
+    }
+
+    init(container: ModelContainer, notifications: (any ReminderScheduling)? = nil,
+         connectivity: Connectivity? = nil, proposalProvider: ProposalProvider? = nil,
+         analysisProvider: AnalysisProvider? = nil, contentEditProvider: ContentEditProvider? = nil,
+         backgroundTaskManager: (any BackgroundTaskManaging)? = nil) {
+        self.container = container
+        context = container.mainContext
+        self.notifications = notifications ?? NotificationService()
+        self.connectivity = connectivity ?? Connectivity()
+        self.analysisProvider = analysisProvider
+        self.contentEditProvider = contentEditProvider
+        #if canImport(UIKit)
+        self.backgroundTaskManager = backgroundTaskManager ?? ApplicationBackgroundTaskManager()
+        #else
+        self.backgroundTaskManager = backgroundTaskManager ?? NoopBackgroundTaskManager()
+        #endif
+        usesLiveAnalysis = proposalProvider == nil
+        hasAPIConfiguration = proposalProvider != nil || analysisProvider != nil || Config.isConfigured
+        self.proposalProvider = proposalProvider ?? { input, projects, persona, progress in
+            try await GeminiClient(apiKeys: Config.geminiAPIKeys, model: Config.geminiModel,
+                                   attemptTimeout: Config.geminiAttemptTimeout)
+                .propose(input: input, projects: projects, persona: persona, onAttempt: progress)
+        }
+        context.autosaveEnabled = false
+        recorder.onFinish = { [weak self] reason in self?.finishRecording(reason) }
+        self.connectivity.onReconnect = { [weak self] in Task { await self?.processQueue() } }
+        if let service = self.notifications as? NotificationService {
+            service.onResponse = { [weak self] action in
+                guard let self else { return }
+                switch action {
+                case .complete(let id):
+                    self.complete(id: id)
+                case .snooze(let id):
+                    _ = await self.snooze(id: id)
+                case .open(let id):
+                    self.selectedReminderID = id
+                }
+            }
+        }
+    }
+
+    convenience init(container: ModelContainer, notifications: (any ReminderScheduling)? = nil,
+                     connectivity: Connectivity? = nil, proposalProvider: @escaping LegacyProposalProvider) {
+        self.init(container: container, notifications: notifications, connectivity: connectivity,
+                  proposalProvider: { input, projects, _, progress in
+            try await proposalProvider(input, projects, progress)
+        })
+    }
+
+    func captures() throws -> [Capture] {
+        try context.fetch(FetchDescriptor<Capture>(sortBy: [SortDescriptor(\.createdAt)]))
+    }
+    func items() throws -> [SavedItem] { try context.fetch(FetchDescriptor<SavedItem>()) }
+    func projectNames() throws -> [String] {
+        try context.fetch(FetchDescriptor<Project>(sortBy: [SortDescriptor(\.name)])).map(\.name)
+    }
+    func capture(_ id: UUID) throws -> Capture? {
+        var query = FetchDescriptor<Capture>(predicate: #Predicate { $0.id == id })
+        query.fetchLimit = 1
+        return try context.fetch(query).first
+    }
+    func item(_ id: UUID) throws -> SavedItem? {
+        var query = FetchDescriptor<SavedItem>(predicate: #Predicate { $0.id == id })
+        query.fetchLimit = 1
+        return try context.fetch(query).first
+    }
+
+    private func persist() throws {
+        do { try context.save() } catch { context.rollback(); throw error }
+    }
+
+    func suspend() {
+        isForeground = false
+        retryTask?.cancel(); retryTask = nil
+        recorder.stop(.interrupted)
+        playback.stop()
+    }
+
+    func activate() async {
+        isForeground = true
+        guard !isBusy, !recorder.isRecording else { return }
+        isRestoring = true
+        do {
+            if !started {
+                for capture in try captures() {
+                    if capture.state == .processing { capture.state = .queued }
+                    if capture.state == .recording {
+                        capture.state = .review
+                        capture.message = "توقف التسجيل قبل إرساله. استمع إليه ثم أعد المعالجة أو سجّل من جديد."
+                    }
+                }
+                try persist(); started = true
+            }
+            for capture in try captures() where capture.state == .deleting {
+                try finishDeletion(capture)
+            }
+            let retained = try items().filter {
+                $0.kind == .reminder && $0.completedAt == nil && ($0.due ?? .distantPast) > Date()
+            }
+            await notifications.reconcile(keeping: Set(retained.map(\.id)))
+            // Recover interrupted commits, including a crash between saving and scheduling.
+            for capture in try captures() where capture.state == .committing {
+                if let item = try item(capture.id), item.due.map({ $0 > Date() }) ?? (item.kind != .reminder) {
+                    await save(id: item.id, draft: item.draft, showSuccess: false)
+                }
+            }
+            // Reconcile pending reminders after settings changes or an interrupted edit.
+            for item in try items() where item.isReady && item.kind == .reminder && item.completedAt == nil {
+                guard let due = item.due, due > Date() else { continue }
+                do { try await notifications.schedule(id: item.id, title: item.title, due: due, alertType: item.alertType) }
+                catch {
+                    item.isReady = false
+                    if let capture = try capture(item.id) { capture.state = .committing; capture.message = error.localizedDescription }
+                    try persist()
+                }
+            }
+        } catch { errorMessage = error.localizedDescription }
+        isRestoring = false
+        await processQueue()
+        armRetry()
+    }
+
+    @discardableResult func submit(text: String) -> Bool {
+        guard !text.trimmed.isEmpty, canAcceptCapture, !recorder.isRecording else { return false }
+        guard text.count <= 20_000 else { errorMessage = "اكتب عنصرًا أقصر من 20 ألف حرف."; return false }
+        do {
+            context.insert(Capture(text: text.trimmed)); try persist()
+            successID = nil
+            Task { await processQueue() }
+            return true
+        } catch { errorMessage = "تعذّر حفظ النص محليًا: \(error.localizedDescription)"; return false }
+    }
+
+    func toggleRecording() async {
+        if recorder.isRecording { recorder.stop(); return }
+        guard canAcceptCapture else { return }
+        isStartingRecording = true
+        defer {
+            isStartingRecording = false
+            Task { await processQueue() }
+        }
+        guard await recorder.permission() else {
+            errorMessage = "فعّل إذن الميكروفون من إعدادات مساعدي، أو استخدم الكتابة."
+            errorOffersSettings = true
+            Haptics.playWarning()
+            return
+        }
+        let id = UUID()
+        let filename = AudioFiles.filename(for: id)
+        do {
+            let url = try AudioFiles.url(for: filename)
+            let capture = Capture(id: id, audioFilename: filename, state: .recording)
+            context.insert(capture); try persist()
+            successID = nil
+            recordingID = id
+            playback.stop()
+            do {
+                try recorder.start(url: url)
+                Haptics.playRecordStart()
+                VoiceOverAnnouncement.broadcast("بدأ تسجيل الصوت، تحدث الآن")
+            } catch {
+                capture.state = .review; capture.message = "تعذّر بدء التسجيل. احذف المحاولة وسجّل من جديد."
+                try persist(); recordingID = nil
+                Haptics.playWarning()
+                throw error
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.playWarning()
+        }
+    }
+
+    private func finishRecording(_ reason: RecordingEnd) {
+        if let id = editRecordingID {
+            editRecordingID = nil
+            if let filename = editAudioFilename, let item = try? item(id), var session = contentSession(item) {
+                let previousFilename = session.audioFilename
+                session.audioFilename = filename
+                session.error = reason.shouldSend ? nil : "توقف تسجيل أمر التعديل. بقي الصوت في المسودة ويمكنك إعادة المحاولة أو تسجيل أمر جديد."
+                item.editData = try? JSONEncoder().encode(session)
+                do {
+                    try persist()
+                    if previousFilename != filename { try AudioFiles.remove(previousFilename) }
+                    if reason.shouldSend { Task { await processContentEdit(item) } }
+                } catch { errorMessage = error.localizedDescription }
+            }
+            editAudioFilename = nil
+            return
+        }
+
+        guard let id = recordingID else { return }
+        recordingID = nil
+        do {
+            guard let capture = try capture(id), let filename = capture.audioFilename else { return }
+            capture.state = .review
+            do {
+                try AudioFiles.validateRecording(at: AudioFiles.url(for: filename))
+                if reason.shouldSend {
+                    capture.state = .queued
+                    capture.message = nil
+                } else {
+                    capture.message = "توقف التسجيل قبل إرساله. استمع إليه ثم اختر إعادة المعالجة إذا كان مكتملًا."
+                }
+            } catch { capture.message = error.localizedDescription }
+            try persist()
+            if capture.state == .queued { isFinishingRecording = true }
+            Task { await processQueue() }
+        } catch { errorMessage = "تعذّر حفظ التسجيل: \(error.localizedDescription)" }
+    }
+
+    func processQueue() async {
+        guard isForeground, started, connectivity.isOnline,
+              !isProcessing, !isSaving, !isStartingRecording, !isRestoring, !isAssisting,
+              !recorder.isRecording else {
+            isFinishingRecording = false
+            return
+        }
+        isProcessing = true
+        isFinishingRecording = false
+        backgroundTaskExpired = false
+        let backgroundTaskID = backgroundTaskManager.beginBackgroundTask(name: "Musaidi.ProcessQueue") { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.backgroundTaskExpired = true
+                }
+            } else {
+                Task { @MainActor in
+                    self?.backgroundTaskExpired = true
+                }
+            }
+        }
+        defer {
+            backgroundTaskManager.endBackgroundTask(backgroundTaskID)
+            isProcessing = false
+            armRetry()
+        }
+        do {
+            // Re-fetch after each await so recordings arriving during an earlier request are drained too.
+            // Pause starting the next request while the microphone is active; an existing request can finish.
+            while (isForeground || backgroundTaskID != .invalid) && !backgroundTaskExpired && connectivity.isOnline && !recorder.isRecording && !isStartingRecording && !isSaving {
+                guard let capture = try captures().first(where: {
+                    $0.state == .queued && ($0.retryAt ?? .distantPast) <= Date()
+                }) else { break }
+                if !hasAPIConfiguration {
+                    capture.message = InputError.missingKey.localizedDescription
+                    try persist(); break
+                }
+                capture.state = .processing; capture.message = nil; try persist()
+                do {
+                    let audioURL = try capture.audioFilename.map { try AudioFiles.url(for: $0) }
+                    let audio = try await Task.detached(priority: .userInitiated) {
+                        try audioURL.map { try Data(contentsOf: $0) }
+                    }.value
+                    let mimeType = capture.audioFilename?.hasSuffix(".m4a") == true ? "audio/m4a" : "audio/wav"
+                    let input = CaptureInput(text: capture.text, audio: audio, audioMimeType: mimeType,
+                        capturedAt: capture.createdAt, timeZoneID: capture.timeZoneID)
+                    let currentPersona = self.persona
+                    let analysis: AnalysisResult
+                    if usesLiveAnalysis {
+                        analysis = try await analyze(input: input, persona: currentPersona)
+                    } else {
+                        let proposal = try await proposalProvider(input, projectNames(), currentPersona) { attempt, total in
+                            capture.message = "جارٍ فهم التسجيل… المحاولة \(attempt) من \(total)"
+                        }
+                        analysis = AnalysisResult(transcript: proposal.transcript, items: [proposal])
+                    }
+                    try await applyAnalysis(AnalysisResult(transcript: input.text ?? analysis.transcript, items: analysis.items), capture: capture, automatic: true)
+                } catch {
+                    if (error as? InputError) == .multipleItems {
+                        capture.state = .rejected; capture.proposalData = nil
+                        Haptics.playWarning()
+                    } else if error is URLError || (error as? GeminiError)?.retryable == true {
+                        capture.state = .queued; capture.attempts += 1
+                        // Bounded retry cadence, persisted across launches. No busy loop on quotas.
+                        let delay = min(3600.0, 30 * pow(2, Double(min(capture.attempts, 7))))
+                        capture.retryAt = Date().addingTimeInterval(delay)
+                    } else { capture.state = .review }
+                    capture.message = error.localizedDescription; try persist()
+                }
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func armRetry() {
+        retryTask?.cancel()
+        guard isForeground, hasAPIConfiguration, connectivity.isOnline, !recorder.isRecording, !isStartingRecording,
+              !isSaving, !isRestoring,
+              let queue = try? captures(),
+              let next = queue.filter({ $0.state == .queued }).map({ $0.retryAt ?? Date() }).min() else { return }
+        let delay = max(1, next.timeIntervalSinceNow)
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            await self?.processQueue()
+        }
+    }
+
+    func retry(_ capture: Capture) {
+        guard !isBusy, capture.state == .queued || capture.state == .review || capture.state == .rejected else { return }
+        do {
+            if let readError = capture.reviewReadError { errorMessage = readError; return }
+            if let filename = capture.audioFilename {
+                try AudioFiles.validateRecording(at: AudioFiles.url(for: filename))
+            }
+            capture.state = .queued; capture.retryAt = nil; capture.message = nil; try persist()
+            Task { await processQueue() }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func prepare(id: UUID, draft: ItemDraft) throws {
+        let capture = try capture(id)
+        let existingItem = try item(id)
+        guard capture != nil || existingItem != nil else { throw InputError.invalidFields }
+        if let capture, ![.review, .committing, .saved].contains(capture.state) {
+            throw InputError.invalidFields
+        }
+        if let item = existingItem {
+            item.apply(draft)
+            if item.audioFilename == nil { item.audioFilename = capture?.audioFilename }
+            item.isReady = false
+        } else if let capture {
+            context.insert(SavedItem(id: id, draft: draft, createdAt: capture.createdAt, audioFilename: capture.audioFilename))
+        }
+        capture?.state = .committing
+        capture?.message = nil
+        try persist()
+    }
+
+    func finish(id: UUID) throws {
+        guard let item = try item(id) else { throw InputError.invalidFields }
+        if let capture = try capture(id) {
+            if item.audioFilename == nil { item.audioFilename = capture.audioFilename }
+            capture.state = .saved
+            capture.message = nil
+        }
+        item.isReady = true
+        try persist()
+    }
+
+    @discardableResult func save(id: UUID, draft: ItemDraft, showSuccess: Bool = true) async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        errorMessage = nil
+        defer {
+            isSaving = false
+            Task { await processQueue() }
+        }
+        do {
+            try await SavePipeline.save(id: id, draft: draft, projects: projectNames(), now: Date(),
+                repository: self, scheduler: notifications)
+            if showSuccess {
+                successID = id
+                Haptics.playSuccess()
+                let announcement = draft.kind == .reminder ? (draft.alertType == .alarm ? "تم ضبط المنبّه" : "تم حفظ التذكير") : "تم الحفظ"
+                VoiceOverAnnouncement.broadcast(announcement)
+            }
+            return true
+        } catch {
+            do {
+                if let capture = try capture(id) { capture.message = error.localizedDescription }
+                try persist()
+            } catch {
+                errorMessage = error.localizedDescription
+                Haptics.playWarning()
+                return false
+            }
+            errorMessage = error.localizedDescription
+            errorOffersSettings = (error as? NotificationError) == .denied
+            Haptics.playWarning()
+            return false
+        }
+    }
+
+    func complete(id: UUID) {
+        guard let item = try? item(id) else { return }
+        complete(item)
+    }
+
+    @discardableResult
+    func snooze(id: UUID, to newDue: Date = QuickSnooze.plusOneHour()) async -> Bool {
+        guard let item = try? item(id), item.kind == .reminder, item.isReady, item.completedAt == nil else {
+            return false
+        }
+        var draft = item.draft
+        draft.due = newDue
+        return await save(id: id, draft: draft, showSuccess: false)
+    }
+
+    func complete(_ item: SavedItem) {
+        guard !isBusy, item.kind == .reminder, item.isReady, item.completedAt == nil else { return }
+        do {
+            item.completedAt = Date(); try persist()
+            notifications.cancel(id: item.id)
+            Haptics.playSuccess()
+            VoiceOverAnnouncement.broadcast("تم إكمال التذكير")
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.playWarning()
+        }
+    }
+
+    // Callers must present a confirmation dialog, including Undo.
+    @discardableResult func deleteCapture(id: UUID) -> Bool {
+        guard !isBusy else { return false }
+        do {
+            let capture = try capture(id)
+            let item = try item(id)
+            guard capture != nil || item != nil else { return false }
+
+            capture?.state = .deleting
+            item?.isReady = false
+            try persist()
+
+            try finishDeletion(id: id, capture: capture, item: item)
+            if successID == id { successID = nil }
+            VoiceOverAnnouncement.broadcast("تم الحذف")
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
+    }
+
+    private func finishDeletion(_ capture: Capture) throws {
+        try finishDeletion(id: capture.id, capture: capture, item: try item(capture.id))
+    }
+
+    private func finishDeletion(id: UUID, capture: Capture?, item: SavedItem?) throws {
+        // Persist the user's confirmed intent first, so a crash cannot resurrect a deleted reminder.
+        notifications.cancel(id: id)
+        if playback.isPlaying(id: id) {
+            playback.stop()
+        }
+
+        let filenamesToClean = Set([capture?.audioFilename, item?.audioFilename].compactMap { $0 })
+        let allCaptures = try captures()
+        let allItems = try items()
+
+        for filename in filenamesToClean {
+            let hasOtherCapture = allCaptures.contains { $0.id != id && $0.audioFilename == filename }
+            let hasOtherItem = allItems.contains { $0.id != id && $0.audioFilename == filename }
+
+            if !hasOtherCapture && !hasOtherItem {
+                try AudioFiles.remove(filename)
+            }
+        }
+
+        if let item {
+            try AudioFiles.remove(contentSession(item)?.audioFilename)
+            context.delete(item)
+        }
+        if let capture {
+            context.delete(capture)
+        }
+        try persist()
+    }
+
+    func addProject(_ rawName: String) throws {
+        let name = rawName.trimmed
+        guard !name.isEmpty, name.count <= 100 else { throw InputError.invalidFields }
+        guard try !projectNames().contains(name) else { return }
+        context.insert(Project(name: name)); try persist()
+    }
+
+    func deleteProject(_ project: Project) {
+        guard !isBusy else { return }
+        do {
+            for item in try items() where item.project == project.name { item.project = nil }
+            context.delete(project); try persist()
+        } catch { errorMessage = error.localizedDescription }
+    }
+}
+
+
+extension AppStore {
+    private func analyze(input: CaptureInput, persona: AssistantPersona) async throws -> AnalysisResult {
+        if let analysisProvider { return try await analysisProvider(input, projectNames(), persona) }
+        return try await assistantClient().analyze(input: input, projects: projectNames(), persona: persona)
+    }
+
+    private func assistantClient() -> GeminiClient {
+        GeminiClient(apiKeys: Config.geminiAPIKeys, model: Config.geminiModel, attemptTimeout: Config.geminiAttemptTimeout)
+    }
+
+    private func applyAnalysis(_ analysis: AnalysisResult, capture: Capture, automatic: Bool) async throws {
+        let analysis = automatic ? ReminderTimePolicy.apply(analysis, source: analysis.transcript,
+            capturedAt: capture.createdAt, timeZoneID: capture.timeZoneID) : analysis
+        let group = analysis.items.count > 1 ? (capture.groupID ?? UUID()) : capture.groupID
+        var targets: [Capture] = []
+        // Materialize every child before any await; retries reuse these durable capture IDs.
+        for (index, proposal) in analysis.items.enumerated() {
+            let target: Capture
+            if index == 0 { target = capture }
+            else {
+                target = Capture(text: analysis.transcript, audioFilename: capture.audioFilename, state: .review)
+                target.createdAt = capture.createdAt; target.timeZoneID = capture.timeZoneID
+                context.insert(target)
+            }
+            let normalized = Proposal(transcript: analysis.transcript, type: proposal.type, title: proposal.title,
+                notes: proposal.notes, project: proposal.project, due: proposal.due,
+                confidence: proposal.confidence, question: proposal.question)
+            let assessment = try ProposalValidator.assess(normalized, projects: projectNames(), now: Date())
+            target.groupID = group; target.text = analysis.transcript
+            target.proposalData = try JSONEncoder().encode(normalized)
+            target.reviewDraftData = try JSONEncoder().encode(assessment.draft)
+            target.state = .review; target.retryAt = nil
+            target.message = assessment.questions.joined(separator: "\n")
+            targets.append(target)
+        }
+        try persist()
+        if automatic, targets.count == 1, let proposal = analysis.items.first,
+           try ProposalValidator.assess(proposal, projects: projectNames(), now: Date()).canSaveAutomatically,
+           let data = capture.reviewDraftData, let draft = try? JSONDecoder().decode(ItemDraft.self, from: data) {
+            await save(id: capture.id, draft: draft)
+        }
+    }
+
+    func reviewDraft(_ id: UUID) -> ItemDraft? {
+        guard let capture = try? capture(id), let data = capture.reviewDraftData else { return nil }
+        return try? JSONDecoder().decode(ItemDraft.self, from: data)
+    }
+
+    func restoreReview(id: UUID, snapshot: ReviewSnapshot) throws {
+        guard !isAssisting, !isSaving, let capture = try capture(id),
+              capture.state == .review || capture.state == .committing else { throw InputError.invalidFields }
+        capture.reviewDraftData = snapshot.draft
+        capture.proposalData = snapshot.proposal
+        capture.reviewData = snapshot.turns
+        capture.message = snapshot.message
+        try persist()
+    }
+
+    @discardableResult func rememberReview(id: UUID, draft: ItemDraft) -> Bool {
+        do {
+            guard let capture = try capture(id) else { throw InputError.invalidFields }
+            if let readError = capture.reviewReadError { errorMessage = readError; return false }
+            capture.reviewDraftData = try JSONEncoder().encode(draft)
+            try persist()
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
+    }
+
+    func reviewTurns(id: UUID) -> [ReviewTurn] {
+        guard let capture = try? capture(id), let data = capture.reviewData else { return [] }
+        return (try? JSONDecoder().decode([ReviewTurn].self, from: data)) ?? []
+    }
+
+    func answerReview(id: UUID, draft: ItemDraft, answer: String, retry: Bool = false) async -> ItemDraft? {
+        guard !isBusy, !recorder.isRecording, let capture = try? capture(id) else { return nil }
+        isAssisting = true
+        defer { isAssisting = false; Task { await processQueue() } }
+        do {
+            if let readError = capture.reviewReadError { errorMessage = readError; return nil }
+            var turns = reviewTurns(id: id)
+            if !retry {
+                guard !answer.trimmed.isEmpty, answer.count <= 20_000 else { throw InputError.invalidFields }
+                turns.append(ReviewTurn(question: capture.message ?? "", answer: answer, answeredAt: Date(), draft: draft))
+            }
+            guard !turns.isEmpty else { throw InputError.invalidFields }
+            capture.reviewData = try JSONEncoder().encode(turns)
+            capture.reviewDraftData = try JSONEncoder().encode(draft)
+            try persist()
+            let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+            let history = String(decoding: try encoder.encode(turns), as: UTF8.self)
+            let text = "استكمل المراجعة ولا تنشئ ملاحظة من الإجابة. التفريغ الأصلي ثابت. المسودة الحالية وتعديلات المستخدم مرجع؛ غيّر فقط ما توضحه الإجابة. وقت التسجيل للأوقات النسبية في الأصل، وansweredAt للأوقات النسبية في كل إجابة. إذا كانت هذه مجموعة فلا تفصل هذا العنصر مرة أخرى. السياق JSON:\n" + history
+            let input = CaptureInput(text: text, audio: nil, capturedAt: capture.createdAt, timeZoneID: capture.timeZoneID)
+            let result: AnalysisResult
+            if let analysisProvider { result = try await analysisProvider(input, projectNames(), persona) }
+            else { result = try await assistantClient().clarify(input: input, projects: projectNames(), persona: persona) }
+            guard result.items.count == 1, let proposal = result.items.first else { throw InputError.invalidFields }
+            let reviewed = ReminderTimePolicy.apply(AnalysisResult(transcript: draft.transcript, items: [proposal]),
+                source: turns.last!.answer, capturedAt: turns.last!.answeredAt, timeZoneID: capture.timeZoneID)
+            let normalized = reviewed
+            try await applyAnalysis(normalized, capture: capture, automatic: false)
+            return reviewDraft(id)
+        } catch { errorMessage = error.localizedDescription; return nil }
+    }
+
+    func audioURL(id: UUID) throws -> URL {
+        guard let filename = try item(id)?.audioFilename ?? capture(id)?.audioFilename else { throw CocoaError(.fileNoSuchFile) }
+        return try AudioFiles.url(for: filename)
+    }
+    func hasAudio(id: UUID) -> Bool {
+        guard let url = try? audioURL(id: id) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func toggleChecklist(_ item: SavedItem, line: Int) {
+        guard !isBusy else { return }
+        var lines = (item.notes ?? item.displayNotes ?? "").components(separatedBy: .newlines)
+        guard lines.indices.contains(line) else { return }
+        let indentation = String(lines[line].prefix(while: { $0.isWhitespace }))
+        let value = lines[line].trimmed
+        switch MarkdownBlock.parse(value) {
+        case .check(let text, let checked): lines[line] = indentation + (checked ? "- [ ] " : "- [x] ") + text
+        default: return
+        }
+        item.notes = lines.joined(separator: "\n")
+        do { try persist(); Haptics.playSelection() } catch { errorMessage = error.localizedDescription }
+    }
+
+    func contentSession(_ item: SavedItem) -> ContentSession? {
+        item.editData.flatMap { try? JSONDecoder().decode(ContentSession.self, from: $0) }
+    }
+
+    func startContentEdit(_ item: SavedItem, voice: Bool) async {
+        guard !isBusy, !recorder.isRecording else { return }
+        if item.editData != nil && contentSession(item) == nil {
+            errorMessage = "تعذّرت قراءة مسودة التعديل. ما زالت محفوظة."
+            return
+        }
+        if !voice && contentSession(item) != nil { return }
+        do {
+            var session = contentSession(item) ?? ContentSession(baseline: item.draft, command: "حسّن الصياغة ورتّب المحتوى مع الحفاظ على العنوان وكل التفاصيل وحالات الإنجاز.")
+            if voice {
+                isStartingRecording = true
+                defer { isStartingRecording = false }
+                guard await recorder.permission() else { throw CocoaError(.userCancelled) }
+                if let candidate = session.candidate {
+                    session.history.append(String(decoding: try JSONEncoder().encode(candidate), as: UTF8.self))
+                }
+                session.requestedAt = Date()
+                session.command = "نفذ الأمر الصوتي على المسودة الحالية مع حفظ البنود غير المطلوبة."
+                session.candidate = nil
+                session.error = nil
+                let filename = AudioFiles.filename(for: UUID())
+                let previousFilename = session.audioFilename
+                session.audioFilename = filename
+                item.editData = try JSONEncoder().encode(session); try persist()
+                try AudioFiles.remove(previousFilename)
+                playback.stop()
+                editRecordingID = item.id; editAudioFilename = filename
+                do { try recorder.start(url: AudioFiles.url(for: filename)) }
+                catch { editRecordingID = nil; editAudioFilename = nil; throw error }
+            } else {
+                item.editData = try JSONEncoder().encode(session); try persist()
+                await processContentEdit(item)
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func processContentEdit(_ item: SavedItem) async {
+        guard isForeground, !isBusy, !recorder.isRecording, var session = contentSession(item) else { return }
+        isAssisting = true
+        defer { isAssisting = false; Task { await processQueue() } }
+        do {
+            let audio = try session.audioFilename.map { filename in
+                let url = try AudioFiles.url(for: filename)
+                try AudioFiles.validateRecording(at: url)
+                return try Data(contentsOf: url)
+            }
+            var snapshot = session.baseline
+            if let previous = session.history.last,
+               let edit = try? JSONDecoder().decode(ContentEdit.self, from: Data(previous.utf8)) {
+                snapshot.title = edit.title; snapshot.notes = edit.notes
+            }
+            let mimeType = session.audioFilename?.hasSuffix(".m4a") == true ? "audio/m4a" : "audio/wav"
+            let input = CaptureInput(text: session.command, audio: audio, audioMimeType: mimeType, capturedAt: session.requestedAt, timeZoneID: TimeZone.current.identifier)
+            if let contentEditProvider { session.candidate = try await contentEditProvider(input, snapshot) }
+            else { session.candidate = try await assistantClient().edit(input: input, snapshot: snapshot) }
+            if let candidate = session.candidate {
+                session.candidate = try candidate.preservingChecks(from: snapshot.notes ?? snapshot.transcript,
+                    cleanup: session.audioFilename == nil && session.history.isEmpty)
+            }
+            session.error = nil
+        } catch { session.candidate = nil; session.error = error.localizedDescription; errorMessage = error.localizedDescription }
+        item.editData = try? JSONEncoder().encode(session)
+        do { try persist() } catch { errorMessage = error.localizedDescription }
+    }
+
+    func rejectContentEdit(_ item: SavedItem) {
+        guard !isBusy, !recorder.isRecording else { return }
+        let filename = contentSession(item)?.audioFilename
+        item.editData = nil
+        do { try persist(); try AudioFiles.remove(filename) } catch { errorMessage = error.localizedDescription }
+    }
+
+    func acceptContentEdit(_ item: SavedItem) async -> Bool {
+        guard !isBusy, !recorder.isRecording, let session = contentSession(item), var edit = session.candidate else { return false }
+        if item.draft != session.baseline {
+            guard item.draft.hasOnlyChecklistModifications(from: session.baseline) else {
+                errorMessage = "تغيّر العنصر منذ بدء التعديل. ارفض الاقتراح وابدأ من النسخة الحالية."
+                return false
+            }
+            let sourceNotes = item.notes ?? item.displayNotes ?? item.transcript
+            do {
+                edit = try edit.preservingChecks(from: sourceNotes, cleanup: false)
+            } catch {
+                errorMessage = "تغيّر العنصر منذ بدء التعديل. ارفض الاقتراح وابدأ من النسخة الحالية."
+                return false
+            }
+        }
+        isAssisting = true
+        defer { isAssisting = false }
+        do {
+            if edit.title != item.title, item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
+                try await notifications.schedule(id: item.id, title: edit.title, due: due, alertType: item.alertType)
+            }
+            item.title = edit.title; item.notes = edit.notes; item.editData = nil
+            do { try persist() }
+            catch {
+                if item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
+                    try? await notifications.schedule(id: item.id, title: session.baseline.title, due: due, alertType: item.alertType)
+                }
+                throw error
+            }
+            try AudioFiles.remove(session.audioFilename)
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
+    }
+}
