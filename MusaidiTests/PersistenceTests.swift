@@ -11,18 +11,27 @@ import MusaidiCore
     final class Notifications: ReminderScheduling {
         var fail = false
         var pending = Set<UUID>()
+        var scheduleCalls: [UUID] = []
+        var inspectStates: [UUID: ReminderAlertState]? = nil
         func schedule(id: UUID, title: String, due: Date) async throws {
+            scheduleCalls.append(id)
             if fail { throw NotificationError.denied }
             pending.insert(id)
         }
         func cancel(id: UUID) { pending.remove(id) }
+        func inspect(_ reminders: [ReminderExpectation]) async -> [UUID: ReminderAlertState]? {
+            inspectStates
+        }
     }
-    private func makeStore() throws -> (AppStore, Notifications) {
+    private func makeStore(alertActions: AlertActionQueue? = nil) throws -> (AppStore, Notifications) {
         let schema = Schema([Capture.self, SavedItem.self, Project.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
         let notifications = Notifications()
-        return (AppStore(container: container, notifications: notifications), notifications)
+        let isolatedQueue = AlertActionQueue(url: FileManager.default.temporaryDirectory
+            .appendingPathComponent("alert-actions-\(UUID().uuidString).json"))
+        return (AppStore(container: container, notifications: notifications,
+                         alertActions: alertActions ?? isolatedQueue), notifications)
     }
     @Test func identifierLookupReturnsOnlyRequestedRow() throws {
         let (store, _) = try makeStore()
@@ -87,6 +96,269 @@ import MusaidiCore
         #expect(capture.state == .saved)
         #expect(notifications.pending.contains(capture.id))
     }
+    @Test func schedulingFailureDuringActivationKeepsSavedReminderVisible() async throws {
+        let (store, notifications) = try makeStore()
+        let capture = Capture(text: "ذكرني غدًا", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "ذكرني غدًا", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+
+        notifications.fail = true
+        await store.activate()
+
+        let item = try #require(try store.item(capture.id))
+        #expect(item.isReady)
+        #expect(capture.state == .saved)
+        #expect(try store.items().filter(\.isReady).count == 1)
+        #expect(store.alertIssueMessage != nil)
+        #expect(store.alertIssueOffersSettings)
+    }
+
+    @Test func editingCompletedReminderDoesNotRearmAlert() async throws {
+        let (store, notifications) = try makeStore()
+        let capture = Capture(text: "تذكير مكتمل", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "تذكير مكتمل", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+
+        let item = try #require(try store.item(capture.id))
+        store.complete(item)
+        #expect(item.completedAt != nil)
+        #expect(notifications.pending.isEmpty)
+
+        var edited = item.draft
+        edited.title = "عنوان معدل"
+        edited.notes = "تفاصيل إضافية"
+        edited.due = Date().addingTimeInterval(-3600)
+        #expect(await store.save(id: capture.id, draft: edited))
+        #expect(item.completedAt != nil)
+        #expect(notifications.pending.isEmpty)
+        #expect(try store.items().count == 1)
+    }
+
+    @Test func activationRepairsOnlyMismatchedAlerts() async throws {
+        let (store, notifications) = try makeStore()
+        var ids: [UUID] = []
+        for title in ["الأول", "الثاني"] {
+            let capture = Capture(text: title, state: .review)
+            store.context.insert(capture); try store.context.save()
+            let draft = ItemDraft(transcript: title, kind: .reminder, title: title,
+                                  project: nil, due: Date().addingTimeInterval(3600))
+            #expect(await store.save(id: capture.id, draft: draft))
+            ids.append(capture.id)
+        }
+        try await waitUntil { !store.isBusy }
+        notifications.scheduleCalls.removeAll()
+        notifications.inspectStates = [ids[0]: .scheduled, ids[1]: .needsRepair(.missing)]
+
+        await store.activate()
+
+        #expect(notifications.scheduleCalls == [ids[1]])
+        let first = try #require(try store.item(ids[0]))
+        let second = try #require(try store.item(ids[1]))
+        #expect(store.alertState(for: first) == .scheduled)
+        #expect(store.alertState(for: second) == .scheduled)
+        #expect(first.isReady && second.isReady)
+    }
+
+    @Test func deniedPermissionKeepsSavedReminderVisibleWithState() async throws {
+        let (store, notifications) = try makeStore()
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "تذكير", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+
+        notifications.scheduleCalls.removeAll()
+        notifications.inspectStates = [capture.id: .blocked(.permissionDenied)]
+        await store.activate()
+
+        let item = try #require(try store.item(capture.id))
+        #expect(notifications.scheduleCalls.isEmpty)
+        #expect(item.isReady)
+        #expect(store.alertState(for: item) == .blocked(.permissionDenied))
+        #expect(store.alertIssueMessage != nil)
+        #expect(store.alertIssueOffersSettings)
+    }
+
+    @Test func unknownAlertStateIsNeverTreatedAsFailureOrRewritten() async throws {
+        let (store, notifications) = try makeStore()
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "تذكير", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+
+        notifications.scheduleCalls.removeAll()
+        notifications.inspectStates = [capture.id: .unknown]
+        await store.activate()
+
+        let item = try #require(try store.item(capture.id))
+        #expect(notifications.scheduleCalls.isEmpty)
+        #expect(item.isReady)
+        #expect(store.alertState(for: item) == .unknown)
+    }
+
+    @Test func queuedSnoozeAppliesOnceWithStableTarget() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queueURL = folder.appendingPathComponent("actions.json")
+        let queue = AlertActionQueue(url: queueURL)
+        let (store, notifications) = try makeStore(alertActions: queue)
+
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "تذكير", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+
+        let snoozeTarget = Date().addingTimeInterval(7200)
+        queue.enqueue(.snooze(capture.id, due: snoozeTarget))
+        await store.drainAlertActions()
+
+        let item = try #require(try store.item(capture.id))
+        #expect(abs((item.due ?? .distantPast).timeIntervalSince(snoozeTarget)) < 1)
+        #expect(notifications.pending.contains(capture.id))
+        #expect(queue.actions.isEmpty)
+        #expect(AlertActionQueue(url: queueURL).actions.isEmpty)
+    }
+
+    @Test func queuedCompletionSurvivesBusyStateAndAppliesOnce() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queue = AlertActionQueue(url: folder.appendingPathComponent("actions.json"))
+        let (store, notifications) = try makeStore(alertActions: queue)
+
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "تذكير", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+
+        queue.enqueue(.complete(capture.id))
+        queue.enqueue(.complete(capture.id))
+        await store.drainAlertActions()
+        await store.drainAlertActions()
+
+        let item = try #require(try store.item(capture.id))
+        #expect(item.completedAt != nil)
+        #expect(notifications.pending.isEmpty)
+        #expect(queue.actions.isEmpty)
+    }
+
+    @Test func failedExistingEditKeepsOldDraftAndOldAlert() async throws {
+        let (store, notifications) = try makeStore()
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let originalDue = Date().addingTimeInterval(3600)
+        let original = ItemDraft(transcript: "تذكير", kind: .reminder, title: "العنوان الأصلي",
+                                 project: nil, due: originalDue)
+        #expect(await store.save(id: capture.id, draft: original))
+        try await waitUntil { !store.isBusy }
+        notifications.scheduleCalls.removeAll()
+
+        notifications.fail = true
+        var edited = original
+        edited.title = "عنوان جديد"
+        edited.due = Date().addingTimeInterval(7200)
+        #expect(!(await store.save(id: capture.id, draft: edited)))
+
+        let item = try #require(try store.item(capture.id))
+        #expect(item.title == original.title)
+        #expect(abs((item.due ?? .distantPast).timeIntervalSince(originalDue)) < 1)
+        #expect(item.isReady)
+        #expect(notifications.scheduleCalls == [capture.id, capture.id])
+        // The original notification was never canceled before the failed replacement.
+        #expect(notifications.pending.contains(capture.id))
+
+        notifications.fail = false
+        await store.activate()
+        #expect(store.alertState(for: item) == .scheduled)
+        #expect(abs((item.due ?? .distantPast).timeIntervalSince(originalDue)) < 1)
+    }
+
+    @Test func contentOnlyEditDoesNotRescheduleInAppStore() async throws {
+        let (store, notifications) = try makeStore()
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        var draft = ItemDraft(transcript: "تذكير", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600), notes: "قديم")
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+        notifications.scheduleCalls.removeAll()
+
+        draft.notes = "ملاحظات محدثة"
+        #expect(await store.save(id: capture.id, draft: draft))
+
+        #expect(notifications.scheduleCalls.isEmpty)
+        #expect(notifications.pending.contains(capture.id))
+        let item = try #require(try store.item(capture.id))
+        #expect(item.notes == "ملاحظات محدثة")
+        #expect(store.alertState(for: item) == .scheduled)
+    }
+
+    @Test func failedQueuedSnoozeStaysQueuedWithoutRetryLoop() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queue = AlertActionQueue(url: folder.appendingPathComponent("actions.json"))
+        let (store, notifications) = try makeStore(alertActions: queue)
+
+        let capture = Capture(text: "تذكير", state: .review)
+        store.context.insert(capture); try store.context.save()
+        let draft = ItemDraft(transcript: "تذكير", kind: .reminder, title: "مراجعة",
+                              project: nil, due: Date().addingTimeInterval(3600))
+        #expect(await store.save(id: capture.id, draft: draft))
+        try await waitUntil { !store.isBusy }
+        // Let the save's deferred queue work finish before measuring.
+        try await Task.sleep(for: .milliseconds(80))
+
+        notifications.fail = true
+        notifications.scheduleCalls.removeAll()
+        queue.enqueue(.snooze(capture.id, due: Date().addingTimeInterval(7200)))
+        await store.drainAlertActions()
+        // One attempt plus one restore attempt; the action is not dropped.
+        #expect(notifications.scheduleCalls == [capture.id, capture.id])
+        #expect(queue.actions.count == 1)
+
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(notifications.scheduleCalls == [capture.id, capture.id])
+    }
+
+    @Test func networkTimeoutKeepsCaptureQueuedWithArabicRetryMessage() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let queue = AlertActionQueue(url: FileManager.default.temporaryDirectory
+            .appendingPathComponent("alert-actions-\(UUID().uuidString).json"))
+        let store = AppStore(container: container, notifications: PersistenceTests.Notifications(),
+            connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+            analysisProvider: { _, _, _ in throw URLError(.timedOut) },
+            alertActions: queue)
+        store.suspend()
+        #expect(store.submit(text: "فكرة للاختبار"))
+        await store.activate()
+
+        let capture = try #require(try store.captures().first)
+        #expect(capture.state == .queued)
+        #expect(capture.retryAt != nil)
+        let message = try #require(capture.message)
+        #expect(!message.contains("NSURLErrorDomain"))
+        #expect(!message.contains("-1001"))
+        #expect(message.contains("محفوظ"))
+        #expect(message.contains("تُعاد المحاولة"))
+    }
+
     @Test func unknownProjectCannotWriteOrCreateProject() async throws {
         let (store, _) = try makeStore()
         let capture = Capture(text: "فكرة لمشروع جديد", state: .review); store.context.insert(capture); try store.context.save()

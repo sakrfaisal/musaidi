@@ -114,6 +114,13 @@ struct LibraryView: View {
         .listRowSeparatorTint(Theme.border)
         .navigationTitle("المكتبة")
         .toolbarBackground(Theme.background, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let message = store.alertIssueMessage {
+                AlertIssueBanner(message: message,
+                                 offersSettings: store.alertIssueOffersSettings,
+                                 onDismiss: store.dismissAlertIssue)
+            }
+        }
         .searchable(
             text: $searchText,
             placement: .navigationBarDrawer(displayMode: .automatic),

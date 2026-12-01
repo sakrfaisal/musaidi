@@ -221,6 +221,13 @@ struct RemindersView: View {
         .navigationTitle("المواعيد")
         .toolbar { ToolbarItem(placement: .topBarLeading) { filterMenu } }
         .toolbarBackground(Theme.background, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let message = store.alertIssueMessage {
+                AlertIssueBanner(message: message,
+                                 offersSettings: store.alertIssueOffersSettings,
+                                 onDismiss: store.dismissAlertIssue)
+            }
+        }
         .searchable(
             text: $searchText,
             placement: .navigationBarDrawer(displayMode: .automatic),

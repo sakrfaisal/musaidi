@@ -136,6 +136,12 @@ struct ItemDetailView: View {
             if item.completedAt != nil {
                 Label("مكتمل", systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(Theme.success)
             }
+            if let state = store.alertState(for: item), let presentation = state.issuePresentation {
+                Label(presentation.text, systemImage: presentation.symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(Theme.date(item.createdAt)).font(.caption).foregroundStyle(Theme.secondaryInk)
         }.padding(.vertical, 4)
     }

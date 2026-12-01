@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 import MusaidiCore
 
 struct HomeView: View {
@@ -33,6 +34,7 @@ struct HomeView: View {
         return ""
     }()
     @State private var destination: Destination?
+    @State private var pendingDeletion: Capture?
     @State private var showingRecorder = false
     @State private var undoTarget: SavedItem?
     @State private var undoing = false
@@ -71,7 +73,14 @@ struct HomeView: View {
         .toolbar { dateToolbar }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !store.connectivity.isOnline { OfflineStatusBanner() }
+            VStack(spacing: 0) {
+                if let message = store.alertIssueMessage {
+                    AlertIssueBanner(message: message,
+                                     offersSettings: store.alertIssueOffersSettings,
+                                     onDismiss: store.dismissAlertIssue)
+                }
+                if !store.connectivity.isOnline { OfflineStatusBanner() }
+            }
         }
         .fullScreenCover(isPresented: $showingRecorder) { FocusedRecordingView() }
         .sheet(item: $destination) { target in
@@ -87,6 +96,41 @@ struct HomeView: View {
                 undoTarget = nil
             }
             Button("إلغاء", role: .cancel) { undoTarget = nil }
+        }
+        .confirmationDialog("حذف هذه المراجعة؟", isPresented: pendingDeletionBinding, titleVisibility: .visible) {
+            Button("حذف المراجعة وتسجيلها", role: .destructive) {
+                if let capture = pendingDeletion { deletePending(capture) }
+                pendingDeletion = nil
+            }
+            Button("إلغاء", role: .cancel) { pendingDeletion = nil }
+        } message: {
+            Text("يُحذف التسجيل عند حذف آخر عنصر مرتبط به. لا يمكن التراجع.")
+        }
+    }
+
+    private var pendingDeletionBinding: Binding<Bool> {
+        Binding(get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } })
+    }
+
+    private func requestDeletion(_ capture: Capture) {
+        // A capture being processed is held by the analysis task; deleting it mid-flight is unsafe.
+        guard !store.isBusy, !store.recorder.isRecording else { return }
+        pendingDeletion = capture
+    }
+
+    private func deletePending(_ capture: Capture) {
+        if store.playback.isPlaying(id: capture.id) { store.playback.stop() }
+        guard let group = capture.groupID else {
+            _ = store.deleteCapture(id: capture.id)
+            return
+        }
+        // A group card represents every member still awaiting review; saved items are kept.
+        let members = captures.filter { $0.groupID == group && $0.state != .saved }
+        if members.isEmpty {
+            _ = store.deleteCapture(id: capture.id)
+        } else {
+            for member in members { _ = store.deleteCapture(id: member.id) }
         }
     }
 
@@ -181,22 +225,24 @@ struct HomeView: View {
                 SectionTitle(title: "المحتوى الوارد").padding(.bottom, 6)
             }
             ForEach(pending) { capture in
-                Button { destination = .capture(capture) } label: {
-                    HStack(alignment: .center, spacing: 12) {
-                        if capture.state == .processing || capture.state == .recording || (capture.state == .committing && store.isSaving) {
-                            ProgressView().tint(Theme.action).frame(width: 24)
-                        } else {
-                            Image(systemName: capture.state == .review ? "text.badge.checkmark" : "clock")
-                                .foregroundStyle(Theme.action).frame(width: 24)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(capture.state.presentationTitle).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                            Text(capture.message ?? capture.text ?? "حُفظ التسجيل على جهازك")
-                                .font(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(Theme.secondaryInk)
-                    }.padding(.vertical, 12).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                SwipeToDeleteRow(onDelete: { requestDeletion(capture) }) {
+                    Button { destination = .capture(capture) } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            if capture.state == .processing || capture.state == .recording || (capture.state == .committing && store.isSaving) {
+                                ProgressView().tint(Theme.action).frame(width: 24)
+                            } else {
+                                Image(systemName: capture.state == .review ? "text.badge.checkmark" : "clock")
+                                    .foregroundStyle(Theme.action).frame(width: 24)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(capture.state.presentationTitle).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                                Text(capture.message ?? capture.text ?? "حُفظ التسجيل على جهازك")
+                                    .font(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(Theme.secondaryInk)
+                        }.padding(.vertical, 12).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
                 if capture.id != pending.last?.id { Divider().overlay(Theme.border) }
             }
         }
@@ -254,7 +300,9 @@ struct HomeView: View {
             Label(item.kind == .reminder ? (item.alertType == .alarm ? "تم الحفظ وضبط المنبّه" : "تم الحفظ وجدولة الإشعار") : "تم الحفظ",
                   systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.success)
-            Button { destination = .item(item) } label: { ItemSummary(item: item) }.buttonStyle(.plain)
+            Button { destination = .item(item) } label: {
+                ItemSummary(item: item, alertState: store.alertState(for: item))
+            }.buttonStyle(.plain)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 20) { resultActions(item) }
                 VStack(alignment: .leading, spacing: 4) { resultActions(item) }
@@ -296,6 +344,49 @@ struct OfflineStatusBanner: View {
             Spacer(minLength: 0)
         }.padding(.horizontal, 24).padding(.vertical, 10)
             .background(Theme.surface).accessibilityElement(children: .combine)
+    }
+}
+
+struct AlertIssueBanner: View {
+    let message: String
+    let offersSettings: Bool
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "bell.slash")
+                .foregroundStyle(Theme.warning)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if offersSettings {
+                    Button("فتح الإعدادات") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .musaidiTouchTarget()
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryInk)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("إخفاء تنبيه حالة التنبيهات")
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 10)
+        .background(Theme.warning.opacity(0.12))
+        .accessibilityElement(children: .contain)
     }
 }
 

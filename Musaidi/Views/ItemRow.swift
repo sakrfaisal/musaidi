@@ -19,7 +19,7 @@ struct ItemRow: View {
             HStack(alignment: .top, spacing: 4) {
                 if canComplete && !dynamicTypeSize.isAccessibilitySize { completeButton }
                 Button { onSelect?() } label: {
-                    ItemSummary(item: item, showsChevron: false).contentShape(Rectangle())
+                    ItemSummary(item: item, alertState: store.alertState(for: item), showsChevron: false).contentShape(Rectangle())
                 }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
                 if !dynamicTypeSize.isAccessibilitySize {
                     if canComplete { snoozeMenu }
@@ -54,7 +54,7 @@ struct ItemRow: View {
         Button { store.complete(item) } label: {
             Image(systemName: "circle").font(.system(size: 22, weight: .light))
                 .foregroundStyle(Theme.secondaryInk).frame(minWidth: 44, minHeight: 44)
-        }.buttonStyle(.borderless).disabled(store.isBusy)
+        }.buttonStyle(.borderless).disabled(store.isSaving || store.isRestoring)
             .accessibilityLabel("إكمال \(item.title)")
     }
 

@@ -239,7 +239,10 @@ public struct GeminiClient: Sendable {
                 return try Self.responseText(data)
             } catch {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
-                guard index + 1 < apiKeys.count, Self.canUseBackup(after: error) else { throw error }
+                guard index + 1 < apiKeys.count, Self.canUseBackup(after: error) else {
+                    if (error as? URLError)?.code == .timedOut { throw GeminiError.timedOut(attempts: index + 1) }
+                    throw error
+                }
             }
         }
         throw InputError.emptyResponse

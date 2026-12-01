@@ -136,6 +136,18 @@ private final class GeminiStub: URLProtocol, @unchecked Sendable {
         #expect(GeminiStub.snapshot().events.last == "cancel:backup")
     }
 
+    @Test func analyzeTimeoutsAreWrappedAsRetryableGeminiErrors() async throws {
+        let session = session([.stall, .stall]); defer { session.invalidateAndCancel() }
+        do {
+            _ = try await client(session, timeout: 0.1).analyze(input: input, projects: [])
+            Issue.record("Timeouts must not produce an analysis")
+        } catch let error as GeminiError {
+            guard case .timedOut(let attempts) = error else { throw error }
+            #expect(attempts == 2); #expect(error.retryable)
+        }
+        #expect(sentKeys() == ["primary", "backup"])
+    }
+
     @Test func exhaustedServiceFailuresStopAfterTwoRequests() async throws {
         let session = session([.http(503, Data()), .http(503, Data())]); defer { session.invalidateAndCancel() }
         do {

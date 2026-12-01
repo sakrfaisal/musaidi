@@ -63,6 +63,8 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     @ObservationIgnored private var isForeground = true
     let connectivity: Connectivity
     @ObservationIgnored private let notifications: any ReminderScheduling
+    @ObservationIgnored private let alertActions: AlertActionQueue
+    @ObservationIgnored private var isDrainingAlertActions = false
     @ObservationIgnored private let backgroundTaskManager: any BackgroundTaskManaging
     @ObservationIgnored private var backgroundTaskExpired = false
     @ObservationIgnored private let proposalProvider: ProposalProvider
@@ -81,6 +83,13 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     private(set) var isRestoring = false
     var errorMessage: String? { didSet { errorOffersSettings = false } }
     var errorOffersSettings = false
+    /// A non-blocking issue affecting one or more already-saved reminders.
+    /// Saved reminders stay visible; only their system alert needs attention.
+    private(set) var alertIssueMessage: String?
+    private(set) var alertIssueOffersSettings = false
+    /// Last known system state for each reminder's alert. Display only; never hides the item.
+    private(set) var alertStates: [UUID: ReminderAlertState] = [:]
+    @ObservationIgnored private var lastAlertIssueSignature: String?
     var successID: UUID?
     var selectedReminderID: UUID?
     var isBusy: Bool { isProcessing || isSaving || isStartingRecording || isRestoring || isAssisting || isFinishingRecording }
@@ -105,10 +114,12 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     init(container: ModelContainer, notifications: (any ReminderScheduling)? = nil,
          connectivity: Connectivity? = nil, proposalProvider: ProposalProvider? = nil,
          analysisProvider: AnalysisProvider? = nil, contentEditProvider: ContentEditProvider? = nil,
-         backgroundTaskManager: (any BackgroundTaskManaging)? = nil) {
+         backgroundTaskManager: (any BackgroundTaskManaging)? = nil,
+         alertActions: AlertActionQueue? = nil) {
         self.container = container
         context = container.mainContext
         self.notifications = notifications ?? NotificationService()
+        self.alertActions = alertActions ?? AlertActionQueue()
         self.connectivity = connectivity ?? Connectivity()
         self.analysisProvider = analysisProvider
         self.contentEditProvider = contentEditProvider
@@ -129,17 +140,72 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         self.connectivity.onReconnect = { [weak self] in Task { await self?.processQueue() } }
         if let service = self.notifications as? NotificationService {
             service.onResponse = { [weak self] action in
-                guard let self else { return }
-                switch action {
-                case .complete(let id):
-                    self.complete(id: id)
-                case .snooze(let id):
-                    _ = await self.snooze(id: id)
-                case .open(let id):
-                    self.selectedReminderID = id
+                await self?.handleAlertAction(action)
+            }
+        }
+    }
+
+    func handleAlertAction(_ action: NotificationResponseAction) async {
+        switch action {
+        case .open(let id):
+            selectedReminderID = id
+        case .complete(let id):
+            alertActions.enqueue(.complete(id))
+            await drainAlertActions()
+        case .snooze(let id):
+            // The target is fixed now so a retry cannot push the reminder twice.
+            alertActions.enqueue(.snooze(id, due: QuickSnooze.plusOneHour()))
+            await drainAlertActions()
+        }
+    }
+
+    func drainAlertActions() async {
+        guard !isDrainingAlertActions, !isSaving, !isRestoring else { return }
+        isDrainingAlertActions = true
+        defer { isDrainingAlertActions = false }
+
+        for queued in alertActions.actions {
+            switch queued.action {
+            case .complete(let id):
+                guard let item = try? item(id) else {
+                    alertActions.remove(queued.id)
+                    continue
+                }
+                if item.completedAt != nil || item.kind != .reminder {
+                    alertActions.remove(queued.id)
+                } else if applyCompletion(item) {
+                    alertActions.remove(queued.id)
+                } else {
+                    alertActions.markAttempt(queued.id)
+                    reportActionIssue("تعذّر إتمام التذكير من الإشعار. افتح التطبيق وأعد المحاولة.")
+                    return
+                }
+            case .snooze(let id, let due):
+                guard let item = try? item(id), item.kind == .reminder, item.completedAt == nil else {
+                    alertActions.remove(queued.id)
+                    continue
+                }
+                guard due > Date() else {
+                    alertActions.remove(queued.id)
+                    reportActionIssue("تعذّر تنفيذ التأجيل لأن موعده مضى. افتح التذكير وحدّد موعدًا جديدًا.")
+                    continue
+                }
+                var draft = item.draft
+                draft.due = due
+                if await save(id: id, draft: draft, showSuccess: false, drainsQueue: false) {
+                    alertActions.remove(queued.id)
+                } else {
+                    alertActions.markAttempt(queued.id)
+                    reportActionIssue("تعذّر تنفيذ التأجيل من الإشعار. سيبقى محفوظًا للمحاولة عند الفتح التالي.")
+                    return
                 }
             }
         }
+    }
+
+    private func reportActionIssue(_ text: String) {
+        alertIssueMessage = text
+        alertIssueOffersSettings = false
     }
 
     convenience init(container: ModelContainer, notifications: (any ReminderScheduling)? = nil,
@@ -179,6 +245,68 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         playback.stop()
     }
 
+    func dismissAlertIssue() {
+        alertIssueMessage = nil
+        alertIssueOffersSettings = false
+    }
+
+    func alertState(for item: SavedItem) -> ReminderAlertState? {
+        if item.kind != .reminder { return .notApplicable }
+        if item.completedAt != nil { return .completed }
+        return alertStates[item.id]
+    }
+
+    private func alertState(for error: Error) -> ReminderAlertState {
+        guard let error = error as? NotificationError else { return .needsRepair(.system) }
+        switch error {
+        case .denied: return .blocked(.permissionDenied)
+        case .capacity: return .blocked(.capacity)
+        case .alarmDenied: return .blocked(.alarmPermissionDenied)
+        case .alarmCapacity: return .blocked(.capacity)
+        case .alarmUnavailable: return .blocked(.unsupported)
+        }
+    }
+
+    private func updateAlertIssue(states: [UUID: ReminderAlertState]) {
+        let issues = states.filter {
+            switch $0.value {
+            case .blocked, .needsRepair: return true
+            default: return false
+            }
+        }
+        guard !issues.isEmpty else {
+            lastAlertIssueSignature = nil
+            dismissAlertIssue()
+            return
+        }
+        let signature = issues
+            .map { "\($0.key.uuidString):\(String(describing: $0.value))" }
+            .sorted()
+            .joined(separator: "|")
+        guard signature != lastAlertIssueSignature else { return }
+        lastAlertIssueSignature = signature
+
+        let blocks = issues.values.compactMap { state -> ReminderAlertBlock? in
+            if case .blocked(let block) = state { return block }
+            return nil
+        }
+        if blocks.contains(.permissionDenied) {
+            alertIssueMessage = "الإشعارات غير مفعّلة لبعض المواعيد. المواعيد محفوظة وتظهر في القوائم."
+            alertIssueOffersSettings = true
+        } else if blocks.contains(.alarmPermissionDenied) || blocks.contains(.alarmPermissionNotDetermined) {
+            alertIssueMessage = "إذن المنبّه غير ممنوح لبعض المواعيد. المواعيد محفوظة وتظهر في القوائم."
+            alertIssueOffersSettings = true
+        } else if blocks.contains(.capacity) {
+            alertIssueMessage = "حد التنبيهات ممتلئ لبعض المواعيد. أكمل تذكيرًا أو احذفه ثم أعد المحاولة."
+            alertIssueOffersSettings = false
+        } else if blocks.contains(.unsupported) {
+            alertIssueMessage = "بعض المواعيد مضبوطة على منبّه لا يدعمه هذا النظام. يمكنك تحويلها إلى إشعار."
+            alertIssueOffersSettings = false
+        } else {
+            alertIssueMessage = "تعذّر تحديث بعض التنبيهات. المواعيد محفوظة وتظهر في القوائم."
+            alertIssueOffersSettings = false
+        }
+    }
     func activate() async {
         isForeground = true
         guard !isBusy, !recorder.isRecording else { return }
@@ -197,29 +325,65 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
             for capture in try captures() where capture.state == .deleting {
                 try finishDeletion(capture)
             }
-            let retained = try items().filter {
-                $0.kind == .reminder && $0.completedAt == nil && ($0.due ?? .distantPast) > Date()
-            }
+            let allItems = try items()
+            // Keep every active reminder, including overdue ones, so an alarm that is
+            // about to ring is never treated as an orphan and canceled.
+            let retained = allItems.filter { $0.kind == .reminder && $0.completedAt == nil }
             await notifications.reconcile(keeping: Set(retained.map(\.id)))
             // Recover interrupted commits, including a crash between saving and scheduling.
+            // A completed reminder may legitimately keep or lack a past date, so it is
+            // always safe to finish its commit; notes need no date at all.
             for capture in try captures() where capture.state == .committing {
-                if let item = try item(capture.id), item.due.map({ $0 > Date() }) ?? (item.kind != .reminder) {
+                guard let item = try item(capture.id) else { continue }
+                if item.completedAt != nil || item.kind != .reminder
+                    || item.due.map({ $0 > Date() }) == true {
                     await save(id: item.id, draft: item.draft, showSuccess: false)
                 }
             }
-            // Reconcile pending reminders after settings changes or an interrupted edit.
-            for item in try items() where item.isReady && item.kind == .reminder && item.completedAt == nil {
-                guard let due = item.due, due > Date() else { continue }
-                do { try await notifications.schedule(id: item.id, title: item.title, due: due, alertType: item.alertType) }
-                catch {
-                    item.isReady = false
-                    if let capture = try capture(item.id) { capture.state = .committing; capture.message = error.localizedDescription }
-                    try persist()
+
+            let expectations = retained.filter(\.isReady).compactMap { item -> ReminderExpectation? in
+                guard let due = item.due, due > Date() else { return nil }
+                return ReminderExpectation(id: item.id, title: item.title, due: due, alertType: item.alertType)
+            }
+            var states: [UUID: ReminderAlertState] = [:]
+            for item in allItems {
+                if item.kind != .reminder { states[item.id] = .notApplicable }
+                else if item.completedAt != nil { states[item.id] = .completed }
+            }
+
+            if let inspected = await notifications.inspect(expectations) {
+                // Differential repair: only missing, outdated, or duplicate alerts are written.
+                for expectation in expectations {
+                    var state = inspected[expectation.id] ?? .unknown
+                    if case .needsRepair = state {
+                        do {
+                            try await notifications.schedule(id: expectation.id, title: expectation.title,
+                                                             due: expectation.due, alertType: expectation.alertType)
+                            state = .scheduled
+                        } catch {
+                            state = alertState(for: error)
+                        }
+                    }
+                    states[expectation.id] = state
+                }
+            } else {
+                // A scheduler without inspection support keeps the previous behavior.
+                for expectation in expectations {
+                    do {
+                        try await notifications.schedule(id: expectation.id, title: expectation.title,
+                                                         due: expectation.due, alertType: expectation.alertType)
+                        states[expectation.id] = .scheduled
+                    } catch {
+                        states[expectation.id] = alertState(for: error)
+                    }
                 }
             }
+            alertStates = states
+            updateAlertIssue(states: states)
         } catch { errorMessage = error.localizedDescription }
         isRestoring = false
         await processQueue()
+        await drainAlertActions()
         armRetry()
     }
 
@@ -369,19 +533,50 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
                     }
                     try await applyAnalysis(AnalysisResult(transcript: input.text ?? analysis.transcript, items: analysis.items), capture: capture, automatic: true)
                 } catch {
+                    let willRetry = (error as? InputError) != .multipleItems
+                        && (error is URLError || (error as? GeminiError)?.retryable == true)
                     if (error as? InputError) == .multipleItems {
                         capture.state = .rejected; capture.proposalData = nil
                         Haptics.playWarning()
-                    } else if error is URLError || (error as? GeminiError)?.retryable == true {
+                    } else if willRetry {
                         capture.state = .queued; capture.attempts += 1
                         // Bounded retry cadence, persisted across launches. No busy loop on quotas.
                         let delay = min(3600.0, 30 * pow(2, Double(min(capture.attempts, 7))))
                         capture.retryAt = Date().addingTimeInterval(delay)
                     } else { capture.state = .review }
-                    capture.message = error.localizedDescription; try persist()
+                    capture.message = captureErrorMessage(for: error, willRetry: willRetry); try persist()
                 }
             }
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    /// The system's `localizedDescription` for network errors is technical and can appear
+    /// in the device language. Keep capture messages short, Arabic, and honest about the retry.
+    private func captureErrorMessage(for error: Error, willRetry: Bool) -> String {
+        let saved = willRetry
+            ? " التسجيل محفوظ على جهازك وستُعاد المحاولة تلقائيًا."
+            : " التسجيل محفوظ على جهازك."
+        if let url = error as? URLError {
+            switch url.code {
+            case .timedOut:
+                return "تأخر رد خدمة الفهم." + saved
+            case .notConnectedToInternet, .networkConnectionLost:
+                return "انقطع الاتصال قبل اكتمال الفهم." + saved
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .badServerResponse:
+                return "تعذّر الوصول إلى خدمة الفهم." + saved
+            default:
+                return "تعذّرت المعالجة عبر الشبكة." + saved
+            }
+        }
+        if let gemini = error as? GeminiError, let message = gemini.errorDescription {
+            return message
+        }
+        if let input = error as? InputError, let message = input.errorDescription {
+            return message
+        }
+        return willRetry
+            ? "تعذّرت المعالجة مؤقتًا. التسجيل محفوظ وستُعاد المحاولة تلقائيًا."
+            : "تعذّرت المعالجة. التسجيل محفوظ ويمكنك إعادة المعالجة."
     }
 
     private func armRetry() {
@@ -439,17 +634,36 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         try persist()
     }
 
-    @discardableResult func save(id: UUID, draft: ItemDraft, showSuccess: Bool = true) async -> Bool {
+    @discardableResult func save(id: UUID, draft: ItemDraft, showSuccess: Bool = true,
+                                 drainsQueue: Bool = true) async -> Bool {
         guard !isSaving else { return false }
         isSaving = true
         errorMessage = nil
         defer {
             isSaving = false
-            Task { await processQueue() }
+            Task {
+                await processQueue()
+                // A save issued by the queue must not schedule another drain, or a
+                // failing action would retry itself in a loop.
+                if drainsQueue { await drainAlertActions() }
+            }
         }
+        let existing = try? item(id)
+        // Differential edits apply only to a committed row. A prepared row that never finished
+        // its first save must be treated as new so the retry actually arms the alert.
+        let previousDraft = existing?.isReady == true ? existing?.draft : nil
+        let previousReady = existing?.isReady
+        let previousCapture = try? capture(id)
+        let previousCaptureState = previousCapture?.state
+        let previousCaptureMessage = previousCapture?.message
+        let isCompleted = existing?.completedAt != nil
         do {
             try await SavePipeline.save(id: id, draft: draft, projects: projectNames(), now: Date(),
-                repository: self, scheduler: notifications)
+                repository: self, scheduler: notifications, previous: previousDraft, isCompleted: isCompleted)
+            if draft.kind != .reminder { alertStates[id] = .notApplicable }
+            else if isCompleted { alertStates[id] = .completed }
+            else { alertStates[id] = .scheduled }
+            updateAlertIssue(states: alertStates)
             if showSuccess {
                 successID = id
                 Haptics.playSuccess()
@@ -458,6 +672,34 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
             }
             return true
         } catch {
+            // An existing item must never be left hidden or on the new draft after a failure.
+            // New items keep their prepared row so the person can retry the first save.
+            if let existing, let previousDraft {
+                existing.apply(previousDraft)
+                existing.isReady = previousReady ?? false
+                if previousCapture != nil, let capture = try? capture(id) {
+                    capture.state = previousCaptureState ?? .saved
+                    capture.message = previousCaptureMessage
+                }
+                try? persist()
+                if existing.kind != .reminder {
+                    alertStates[id] = .notApplicable
+                } else if existing.completedAt != nil {
+                    alertStates[id] = .completed
+                } else if let due = previousDraft.due, due > Date() {
+                    do {
+                        try await notifications.schedule(id: id, title: previousDraft.title,
+                                                         due: due, alertType: previousDraft.alertType)
+                        alertStates[id] = .scheduled
+                    } catch {
+                        alertStates[id] = .needsRepair(.system)
+                    }
+                } else {
+                    alertStates[id] = alertState(for: error)
+                }
+            } else if draft.kind == .reminder {
+                alertStates[id] = alertState(for: error)
+            }
             do {
                 if let capture = try capture(id) { capture.message = error.localizedDescription }
                 try persist()
@@ -467,7 +709,7 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
                 return false
             }
             errorMessage = error.localizedDescription
-            errorOffersSettings = (error as? NotificationError) == .denied
+            errorOffersSettings = (error as? NotificationError)?.offersSettings == true
             Haptics.playWarning()
             return false
         }
@@ -483,21 +725,35 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
         guard let item = try? item(id), item.kind == .reminder, item.isReady, item.completedAt == nil else {
             return false
         }
+        if isSaving || isRestoring {
+            // Never drop the request: keep the exact target and apply it when the app is free.
+            alertActions.enqueue(.snooze(id, due: newDue))
+            reportActionIssue("سيُنفّذ التأجيل بعد انتهاء العملية الحالية.")
+            return true
+        }
         var draft = item.draft
         draft.due = newDue
         return await save(id: id, draft: draft, showSuccess: false)
     }
 
     func complete(_ item: SavedItem) {
-        guard !isBusy, item.kind == .reminder, item.isReady, item.completedAt == nil else { return }
+        guard !isSaving, !isRestoring, item.kind == .reminder, item.isReady, item.completedAt == nil else { return }
+        _ = applyCompletion(item)
+    }
+
+    @discardableResult
+    private func applyCompletion(_ item: SavedItem) -> Bool {
         do {
             item.completedAt = Date(); try persist()
             notifications.cancel(id: item.id)
+            alertStates[item.id] = .completed
             Haptics.playSuccess()
             VoiceOverAnnouncement.broadcast("تم إكمال التذكير")
+            return true
         } catch {
             errorMessage = error.localizedDescription
             Haptics.playWarning()
+            return false
         }
     }
 
@@ -527,6 +783,7 @@ public final class NoopBackgroundTaskManager: BackgroundTaskManaging, @unchecked
     private func finishDeletion(id: UUID, capture: Capture?, item: SavedItem?) throws {
         // Persist the user's confirmed intent first, so a crash cannot resurrect a deleted reminder.
         notifications.cancel(id: id)
+        alertStates[id] = nil
         if playback.isPlaying(id: id) {
             playback.stop()
         }
@@ -791,17 +1048,34 @@ extension AppStore {
         }
         isAssisting = true
         defer { isAssisting = false }
+        let previousTitle = item.title
+        let previousNotes = item.notes
+        let titleChanged = edit.title != previousTitle
         do {
-            if edit.title != item.title, item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
+            if titleChanged, item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
                 try await notifications.schedule(id: item.id, title: edit.title, due: due, alertType: item.alertType)
             }
             item.title = edit.title; item.notes = edit.notes; item.editData = nil
             do { try persist() }
             catch {
+                item.title = previousTitle; item.notes = previousNotes
                 if item.kind == .reminder, item.completedAt == nil, let due = item.due, due > Date() {
-                    try? await notifications.schedule(id: item.id, title: session.baseline.title, due: due, alertType: item.alertType)
+                    do {
+                        try await notifications.schedule(id: item.id, title: previousTitle,
+                                                         due: due, alertType: item.alertType)
+                        alertStates[item.id] = .scheduled
+                    } catch {
+                        alertStates[item.id] = .needsRepair(.system)
+                        reportActionIssue("تعذّر تحديث تنبيه التعديل. الموعد محفوظ ويحتاج إصلاحًا.")
+                    }
+                    updateAlertIssue(states: alertStates)
                 }
+                _ = try? persist()
                 throw error
+            }
+            if titleChanged, item.kind == .reminder, item.completedAt == nil {
+                alertStates[item.id] = .scheduled
+                updateAlertIssue(states: alertStates)
             }
             try AudioFiles.remove(session.audioFilename)
             return true

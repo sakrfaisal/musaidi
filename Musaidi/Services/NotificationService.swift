@@ -15,12 +15,78 @@ enum NotificationError: Error, LocalizedError, Equatable {
         case .alarmUnavailable: return "ميزة المنبّهات تتطلب نظام iOS 26 أو أحدث."
         }
     }
+    /// Errors the person can resolve from the app's system settings.
+    var offersSettings: Bool {
+        self == .denied || self == .alarmDenied
+    }
 }
 
 public enum NotificationResponseAction: Equatable, Sendable {
     case complete(UUID)
     case snooze(UUID)
     case open(UUID)
+}
+
+enum PendingAlertAction: Codable, Equatable, Sendable {
+    case complete(UUID)
+    case snooze(UUID, due: Date)
+}
+
+struct QueuedAlertAction: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let action: PendingAlertAction
+    var attempts: Int
+
+    init(action: PendingAlertAction) {
+        id = UUID()
+        self.action = action
+        attempts = 0
+    }
+}
+
+/// Durable queue for actions chosen on a notification. The action survives a busy app
+/// or a crash and is applied once, with a stable snooze target.
+@MainActor final class AlertActionQueue {
+    private let url: URL
+    private(set) var actions: [QueuedAlertAction]
+
+    init(url: URL? = nil) {
+        let resolved = url ?? Self.defaultURL
+        self.url = resolved
+        actions = Self.load(from: resolved)
+    }
+
+    private static var defaultURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("alert-actions.json")
+    }
+
+    private static func load(from url: URL) -> [QueuedAlertAction] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([QueuedAlertAction].self, from: data)) ?? []
+    }
+
+    func enqueue(_ action: PendingAlertAction) {
+        actions.append(QueuedAlertAction(action: action))
+        save()
+    }
+
+    func remove(_ id: UUID) {
+        actions.removeAll { $0.id == id }
+        save()
+    }
+
+    func markAttempt(_ id: UUID) {
+        guard let index = actions.firstIndex(where: { $0.id == id }) else { return }
+        actions[index].attempts += 1
+        save()
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(actions) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
 }
 
 protocol NotificationCenterManaging: AnyObject {
@@ -41,6 +107,23 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
 }
 
 @MainActor final class NotificationService: NSObject, ReminderScheduling, UNUserNotificationCenterDelegate {
+    /// Whether alarms can be scheduled on this device and what the system permission says.
+    enum AlarmPermission: Equatable {
+        case unsupported, notDetermined, denied, authorized
+    }
+
+    static var alarmPermission: AlarmPermission {
+        if #available(iOS 26.0, *) {
+            switch AlarmManager.shared.authorizationState {
+            case .authorized: return .authorized
+            case .denied: return .denied
+            case .notDetermined: return .notDetermined
+            @unknown default: return .denied
+            }
+        }
+        return .unsupported
+    }
+
     public static let reminderCategoryIdentifier = "MusaidiReminderCategory"
     public static let completeActionIdentifier = "COMPLETE_ACTION"
     public static let snoozeActionIdentifier = "SNOOZE_ACTION"
@@ -88,7 +171,10 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
             }
         }
         if #available(iOS 26.0, *) {
+            try await scheduleNotification(id: id, title: title, due: due)
+            // Keep an existing alarm until the notification is safely scheduled.
             cancelAlarm(id: id)
+            return
         }
         try await scheduleNotification(id: id, title: title, due: due)
     }
@@ -134,10 +220,108 @@ extension UNUserNotificationCenter: NotificationCenterManaging {
         }
     }
 
+    func inspect(_ reminders: [ReminderExpectation]) async -> [UUID: ReminderAlertState]? {
+        let status = await center.authorizationStatus()
+        let pending = await center.pendingNotificationRequests()
+        var requests: [String: UNNotificationRequest] = [:]
+        for request in pending { requests[request.identifier] = request }
+
+        var alarmSchedules: [UUID: (due: Date?, active: Bool)] = [:]
+        var alarmsReadable = true
+        if #available(iOS 26.0, *) {
+            do {
+                for alarm in try AlarmManager.shared.alarms {
+                    var due: Date?
+                    if case .fixed(let date) = alarm.schedule { due = date }
+                    let active = alarm.state == .alerting || alarm.state == .countdown
+                    alarmSchedules[alarm.id] = (due, active)
+                }
+            } catch {
+                alarmsReadable = false
+            }
+        }
+
+        var states: [UUID: ReminderAlertState] = [:]
+        for reminder in reminders {
+            switch reminder.alertType {
+            case .notification:
+                guard status == .authorized || status == .provisional else {
+                    states[reminder.id] = .blocked(.permissionDenied)
+                    continue
+                }
+                guard let request = requests[reminder.id.uuidString] else {
+                    states[reminder.id] = .needsRepair(.missing)
+                    continue
+                }
+                if let alarm = alarmSchedules[reminder.id], alarm.active {
+                    // Never cancel or replace an alarm that is ringing or snoozing.
+                    states[reminder.id] = .unknown
+                    continue
+                }
+                let due = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()
+                let titleMatches = request.content.body == reminder.title
+                let dueMatches = due.map { abs($0.timeIntervalSince(reminder.due)) < 1 } ?? false
+                if alarmSchedules[reminder.id] != nil {
+                    states[reminder.id] = .needsRepair(.duplicate)
+                } else if !titleMatches || !dueMatches {
+                    states[reminder.id] = .needsRepair(.outdated)
+                } else {
+                    states[reminder.id] = .scheduled
+                }
+            case .alarm:
+                guard #available(iOS 26.0, *) else {
+                    states[reminder.id] = .blocked(.unsupported)
+                    continue
+                }
+                switch Self.alarmPermission {
+                case .denied:
+                    states[reminder.id] = .blocked(.alarmPermissionDenied)
+                case .notDetermined:
+                    states[reminder.id] = .blocked(.alarmPermissionNotDetermined)
+                case .unsupported:
+                    states[reminder.id] = .blocked(.unsupported)
+                case .authorized:
+                    guard alarmsReadable else {
+                        states[reminder.id] = .unknown
+                        continue
+                    }
+                    guard let alarm = alarmSchedules[reminder.id] else {
+                        states[reminder.id] = .needsRepair(.missing)
+                        continue
+                    }
+                    if alarm.active {
+                        states[reminder.id] = .scheduled
+                    } else if requests[reminder.id.uuidString] != nil {
+                        states[reminder.id] = .needsRepair(.duplicate)
+                    } else if let due = alarm.due, abs(due.timeIntervalSince(reminder.due)) < 1 {
+                        states[reminder.id] = .scheduled
+                    } else {
+                        states[reminder.id] = .needsRepair(.outdated)
+                    }
+                }
+            }
+        }
+        return states
+    }
+
     func reconcile(keeping ids: Set<UUID>) async {
         let keep = Set(ids.map(\.uuidString))
         let pending = await center.pendingNotificationRequests()
         center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { !keep.contains($0) })
+        if #available(iOS 26.0, *) {
+            // Remove only alarms that clearly belong to no saved reminder.
+            // Probe, ringing, and snoozing alarms are never touched.
+            do {
+                for alarm in try AlarmManager.shared.alarms where !keep.contains(alarm.id.uuidString) {
+                    guard alarm.id != AlarmProbeController.alarmID,
+                          alarm.state != .alerting,
+                          alarm.state != .countdown else { continue }
+                    try? AlarmManager.shared.cancel(id: alarm.id)
+                }
+            } catch {
+                // Unreadable state is left untouched until a later reconciliation.
+            }
+        }
     }
 
     @discardableResult
@@ -212,6 +396,17 @@ extension NotificationService {
             _ = try await manager.schedule(id: id, configuration: configuration)
         } catch AlarmManager.AlarmError.maximumLimitReached {
             throw NotificationError.alarmCapacity
+        } catch {
+            // AlarmKit does not document same-identifier replacement. Verify what exists,
+            // cancel only that stale alarm, and retry once. If the retry also fails the
+            // caller records a repairable state instead of claiming success.
+            guard (try? manager.alarms.contains(where: { $0.id == id })) == true else { throw error }
+            try? manager.cancel(id: id)
+            do {
+                _ = try await manager.schedule(id: id, configuration: configuration)
+            } catch AlarmManager.AlarmError.maximumLimitReached {
+                throw NotificationError.alarmCapacity
+            }
         }
     }
 

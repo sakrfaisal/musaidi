@@ -101,6 +101,9 @@ struct EmptyState: View {
 struct ItemSummary: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let item: SavedItem
+    /// Passed by the surrounding screen; keeping it out of the environment lets the
+    /// summary render in isolation (previews and design tests).
+    var alertState: ReminderAlertState? = nil
     var showsChevron = true
 
     private var metadata: String {
@@ -128,6 +131,12 @@ struct ItemSummary: View {
                     Label("متأخر", systemImage: "exclamationmark.clock")
                         .font(.caption.weight(.medium)).foregroundStyle(Theme.warning)
                 }
+                if let state = alertState, let presentation = state.issuePresentation {
+                    Label(presentation.text, systemImage: presentation.symbol)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
             if showsChevron {
                 Image(systemName: "chevron.forward").font(.caption2.weight(.semibold))
@@ -136,6 +145,28 @@ struct ItemSummary: View {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+    }
+}
+
+extension ReminderAlertState {
+    /// Short, user-facing note for states that need attention. Scheduled states stay quiet.
+    var issuePresentation: (text: String, symbol: String)? {
+        switch self {
+        case .blocked(.permissionDenied):
+            return ("الإشعارات غير مفعّلة", "bell.slash")
+        case .blocked(.alarmPermissionDenied):
+            return ("إذن المنبّه غير ممنوح", "alarm")
+        case .blocked(.alarmPermissionNotDetermined):
+            return ("يلزم السماح بالمنبّه", "alarm")
+        case .blocked(.capacity):
+            return ("حد التنبيهات ممتلئ", "exclamationmark.clock")
+        case .blocked(.unsupported):
+            return ("المنبّه يتطلب iOS 26", "alarm")
+        case .needsRepair:
+            return ("التنبيه يحتاج إصلاحًا", "exclamationmark.triangle")
+        default:
+            return nil
+        }
     }
 }
 

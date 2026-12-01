@@ -49,13 +49,29 @@ struct ItemEditor: View {
         return entryReview != ReviewSnapshot(capture)
     }
     private var isSavedItem: Bool { (try? store.capture(id))?.state == .saved }
-    private var needsDate: Bool { kind == .reminder && (!dateConfirmed || due <= Date()) }
+    private var isCompleted: Bool { (try? store.item(id))?.completedAt != nil }
+    private var needsDate: Bool { kind == .reminder && !isCompleted && (!dateConfirmed || due <= Date()) }
     private var missingProject: Bool { !project.isEmpty && !projects.contains { $0.name == project } }
+    private var alarmPermission: NotificationService.AlarmPermission { NotificationService.alarmPermission }
+    private var alarmSupported: Bool { alarmPermission != .unsupported }
+    private var activeAlarmNeedsAttention: Bool {
+        kind == .reminder && !isCompleted && alertType == .alarm
+            && (alarmPermission == .unsupported || alarmPermission == .denied)
+    }
+    private var datePickerRange: PartialRangeFrom<Date> {
+        isCompleted ? Date.distantPast... : min(due, Date())...
+    }
 
     private var saveHint: String? {
         if title.trimmed.isEmpty { return "أضف عنواناً للعنصر." }
         if transcript.trimmed.isEmpty { return "النص الأصلي فارغ. أضف توضيحاً لمساعدي قبل الحفظ." }
         if needsDate { return "حدد موعد التذكير." }
+        if kind == .reminder, !isCompleted, alertType == .alarm, alarmPermission == .unsupported {
+            return "المنبّه يتطلب iOS 26 أو أحدث. اختر إشعارًا للحفظ على هذا النظام."
+        }
+        if kind == .reminder, !isCompleted, alertType == .alarm, alarmPermission == .denied {
+            return "إذن المنبّهات غير ممنوح. فعّله من الإعدادات أو اختر إشعارًا."
+        }
         if missingProject { return "أنشئ المشروع المقترح أو اختر مشروعاً موجوداً." }
         return nil
     }
@@ -98,7 +114,8 @@ struct ItemEditor: View {
         Task {
             let draft = ItemDraft(
                 transcript: transcript.trimmed, kind: kind, title: title.trimmed,
-                project: project.isEmpty ? nil : project, due: kind == .reminder ? due : nil,
+                project: project.isEmpty ? nil : project,
+                due: kind == .reminder && dateConfirmed ? due : nil,
                 notes: notes.trimmed.isEmpty ? nil : notes.trimmed,
                 alertType: kind == .reminder ? alertType : .notification
             )
@@ -109,7 +126,8 @@ struct ItemEditor: View {
 
     private var canSave: Bool {
         !(store.isBusy || title.trimmed.isEmpty || transcript.trimmed.isEmpty ||
-            (kind == .reminder && (!dateConfirmed || due <= Date())) ||
+            (kind == .reminder && !isCompleted && (!dateConfirmed || due <= Date())) ||
+            activeAlarmNeedsAttention ||
             (!project.isEmpty && !projects.contains { $0.name == project }))
     }
 
@@ -120,19 +138,21 @@ struct ItemEditor: View {
         _notes = State(initialValue: draft.notes ?? "")
         _kind = State(initialValue: draft.kind); _alertType = State(initialValue: draft.alertType)
         _project = State(initialValue: draft.project ?? "")
-        let futureDue = draft.due.flatMap { $0 > Date() ? $0 : nil }
-        let initialDue = futureDue ?? Date().addingTimeInterval(3600)
+        // Keep an existing past due date so completed reminders can be edited
+        // without inventing a new date. Active overdue reminders still require
+        // a future date through `needsDate`.
+        let initialDue = draft.due ?? Date().addingTimeInterval(3600)
         _due = State(initialValue: initialDue)
         _initialDraft = State(initialValue: ItemDraft(
             transcript: draft.transcript,
             kind: draft.kind,
             title: draft.title,
             project: draft.project,
-            due: draft.kind == .reminder ? futureDue : nil,
+            due: draft.kind == .reminder ? draft.due : nil,
             notes: draft.notes,
             alertType: draft.alertType
         ))
-        _dateConfirmed = State(initialValue: futureDue != nil)
+        _dateConfirmed = State(initialValue: draft.due != nil)
     }
 
     var body: some View {
@@ -308,7 +328,7 @@ struct ItemEditor: View {
             }
 
             if showingDate {
-                DatePicker("الموعد", selection: $due, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                DatePicker("الموعد", selection: $due, in: datePickerRange, displayedComponents: [.date, .hourAndMinute])
                     .datePickerStyle(.compact)
                     .environment(\.locale, Theme.locale)
                     .onChange(of: due) { _, _ in dateConfirmed = true; editorError = nil }
@@ -318,17 +338,69 @@ struct ItemEditor: View {
                 }
             }
 
-            Divider().overlay(Theme.border)
+            if !isCompleted {
+                Divider().overlay(Theme.border)
+                alertSection
+            }
+        }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .disabled(store.isBusy)
+    }
+
+    @ViewBuilder private var alertSection: some View {
+        if alarmSupported {
             Picker("التنبيه", selection: $alertType) {
                 Label("إشعار", systemImage: "bell").tag(AlertType.notification)
                 Label("منبّه", systemImage: "alarm").tag(AlertType.alarm)
             }
             .pickerStyle(.menu)
             .foregroundStyle(Theme.secondaryInk)
+
+            if alertType == .alarm && alarmPermission == .denied {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("إذن المنبّهات غير ممنوح. لن يُحفظ التذكير كمنبّه حتى تسمح به.", systemImage: "bell.slash")
+                        .font(.caption)
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 16) {
+                        Button("فتح الإعدادات") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .musaidiTouchTarget()
+                        Button("استخدم إشعارًا") {
+                            alertType = .notification
+                            editorError = nil
+                        }
+                        .musaidiTouchTarget()
+                    }
+                    .font(.subheadline)
+                }
+            }
+        } else {
+            HStack {
+                Text("التنبيه").foregroundStyle(Theme.secondaryInk)
+                Spacer(minLength: 8)
+                Text("إشعار").foregroundStyle(Theme.ink)
+            }
+            Text("المنبّه يتطلب iOS 26 أو أحدث. يمكنك حفظ هذا التذكير بإشعار.")
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+            if alertType == .alarm {
+                Label("هذا العنصر مضبوط على منبّه غير مدعوم على هذا النظام.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("استخدم إشعارًا") {
+                    alertType = .notification
+                    editorError = nil
+                }
+                .musaidiTouchTarget()
+            }
         }
-        .padding(16)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .disabled(store.isBusy)
     }
 
     @ViewBuilder private var quickDateChoices: some View {

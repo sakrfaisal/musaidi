@@ -241,12 +241,17 @@ public enum ProposalValidator {
         )
     }
 
-    public static func validateForSave(_ draft: ItemDraft, projects: [String], now: Date) throws {
+    public static func validateForSave(_ draft: ItemDraft, projects: [String], now: Date,
+                                       allowPastReminderDue: Bool = false) throws {
         guard !draft.title.trimmed.isEmpty, draft.title.count <= 300,
               !draft.transcript.trimmed.isEmpty, draft.transcript.count <= 20_000 else { throw InputError.invalidFields }
         if let project = draft.project, !projects.contains(project) { throw InputError.invalidFields }
         if draft.kind == .reminder {
-            guard let due = draft.due, due > now else { throw InputError.invalidDate }
+            // A completed reminder may be edited locally without re-arming it.
+            // Its stored date can be in the past, or absent on legacy records.
+            if !allowPastReminderDue {
+                guard let due = draft.due, due > now else { throw InputError.invalidDate }
+            }
         } else if draft.due != nil { throw InputError.invalidDate }
     }
 
