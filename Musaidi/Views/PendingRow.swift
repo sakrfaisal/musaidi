@@ -153,15 +153,12 @@ struct GroupReview: View {
     let groupID: UUID
     @State private var selected: Capture?
     @State private var playbackError: String?
+    @State private var summary: GroupSaveResult?
     @Query(sort: \Capture.createdAt) private var captures: [Capture]
     private var members: [Capture] { captures.filter { $0.groupID == groupID } }
     private var source: Capture? { members.first }
-    private var ready: [Capture] {
-        members.filter { capture in
-            guard capture.state != .saved, capture.reviewReadError == nil, let data = capture.proposalData,
-                  let proposal = try? Proposal.decode(data), proposal.question == nil else { return false }
-            return store.reviewDraft(capture.id) != nil
-        }
+    private var readyMembers: [Capture] {
+        members.filter { store.reviewReadiness($0.id).isReady }
     }
 
     var body: some View {
@@ -181,13 +178,16 @@ struct GroupReview: View {
                 VStack(alignment: .leading, spacing: 24) {
                     Text("عناصر من مصدر واحد. راجع النوع والمشروع والموعد قبل الحفظ.")
                         .font(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    if let summary { summaryCard(summary) }
                     if members.isEmpty {
                         EmptyState(title: "لا عناصر في هذه المراجعة", message: "يمكنك إغلاق المراجعة والعودة إلى الالتقاط.", symbol: "checkmark.circle")
                     }
                     ForEach(members) { capture in captureCard(capture) }
                     sourceDisclosure
                     if let playbackError { Text(playbackError).font(.footnote).foregroundStyle(Theme.danger) }
-                    if let error = store.errorMessage { Text(error).font(.subheadline).foregroundStyle(Theme.danger) }
+                    if summary == nil, let error = store.errorMessage {
+                        Text(error).font(.subheadline).foregroundStyle(Theme.danger)
+                    }
                 }.padding(24)
             }
             .background(Theme.background)
@@ -195,17 +195,17 @@ struct GroupReview: View {
                 VStack(spacing: 8) {
                     Button {
                         Task {
-                            for capture in ready {
-                                if let draft = store.reviewDraft(capture.id) { _ = await store.save(id: capture.id, draft: draft) }
-                            }
+                            summary = await store.saveReady(inGroup: groupID)
                         }
                     } label: {
                         HStack {
                             if store.isSaving { ProgressView().tint(Theme.onAction) }
-                            Text(store.isSaving ? "جارٍ إتمام الحفظ…" : "حفظ العناصر الجاهزة")
+                            Text(store.isSaving
+                                 ? "جارٍ إتمام الحفظ…"
+                                 : "حفظ العناصر الجاهزة (\(readyMembers.count))")
                         }
-                    }.buttonStyle(MusaidiPrimaryButtonStyle()).disabled(store.isBusy || ready.isEmpty)
-                    Text("تبقى العناصر التي تحتاج توضيحاً أو تعثر حفظها للمراجعة.")
+                    }.buttonStyle(MusaidiPrimaryButtonStyle()).disabled(store.isBusy || readyMembers.isEmpty)
+                    Text("تبقى العناصر التي تحتاج توضيحاً أو تعثر حفظها للمراجعة، ويظهر سبب كل واحدة.")
                         .font(.caption).foregroundStyle(Theme.secondaryInk).multilineTextAlignment(.center)
                 }.padding(.horizontal, 20).padding(.vertical, 12).background(Theme.background)
             }
@@ -239,15 +239,52 @@ struct GroupReview: View {
                         }
                     }
                     if let readError = capture.reviewReadError { Text(readError).foregroundStyle(Theme.danger) }
-                    Text(capture.state.presentationTitle).font(.caption)
-                        .foregroundStyle(capture.state == .saved ? Theme.success : Theme.secondaryInk)
-                    if let message = capture.message, !message.isEmpty {
+                    if capture.state == .saved {
+                        Label("تم الحفظ", systemImage: "checkmark.circle.fill")
+                            .font(.caption).foregroundStyle(Theme.success)
+                    } else if let reason = store.reviewReadiness(capture.id).reason {
+                        Text(reason).font(.footnote).foregroundStyle(Theme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let message = capture.message?.trimmed, !message.isEmpty {
                         Text(message).font(.footnote).foregroundStyle(Theme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Label("جاهز للحفظ", systemImage: "checkmark.circle")
+                            .font(.caption).foregroundStyle(Theme.success)
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(capture.state == .saved || store.isBusy)
             if capture.state != .saved { CaptureSourceTools(capture: capture) }
         }.musaidiCard()
+    }
+
+    private func summaryCard(_ result: GroupSaveResult) -> some View {
+        let remaining = result.remaining
+        let title = remaining.isEmpty
+            ? "حُفظ \(result.savedCount) · اكتملت المراجعة"
+            : "حُفظ \(result.savedCount) · بقي \(remaining.count)"
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: remaining.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(remaining.isEmpty ? Theme.success : Theme.warning)
+            ForEach(members.filter { remaining[$0.id] != nil }) { capture in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.reviewDraft(capture.id)?.title ?? capture.text ?? "عنصر")
+                        .font(.footnote.weight(.medium)).foregroundStyle(Theme.ink)
+                    Text(remaining[capture.id] ?? "").font(.caption)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !remaining.isEmpty, !readyMembers.isEmpty {
+                Button("إعادة محاولة المتبقي", systemImage: "arrow.clockwise") {
+                    Task { summary = await store.saveReady(inGroup: groupID) }
+                }
+                .font(.subheadline).musaidiTouchTarget(minHeight: 44)
+                .disabled(store.isBusy)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).musaidiCard()
     }
 
     private var sourceDisclosure: some View {

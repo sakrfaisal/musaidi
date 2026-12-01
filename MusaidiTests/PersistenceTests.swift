@@ -592,6 +592,116 @@ import MusaidiCore
         #expect(store.canAcceptCapture)
         #expect(try store.items().count == 1)
     }
+
+    private func insertReview(in store: AppStore, group: UUID, draft: ItemDraft,
+                              confidence: Double = 0.95, question: String? = nil,
+                              message: String? = nil) throws -> Capture {
+        let capture = Capture(text: draft.transcript, state: .review)
+        capture.groupID = group
+        capture.reviewDraftData = try JSONEncoder().encode(draft)
+        let proposal = Proposal(transcript: draft.transcript, type: draft.kind, title: draft.title,
+            notes: draft.notes, project: draft.project,
+            due: draft.due.map { ISO8601DateFormatter().string(from: $0) },
+            confidence: confidence, question: question)
+        capture.proposalData = try JSONEncoder().encode(proposal)
+        capture.message = message ?? (question ?? "")
+        store.context.insert(capture)
+        try store.context.save()
+        return capture
+    }
+
+    @Test func groupReadinessUsesCurrentDraftNotProposal() throws {
+        let (store, _) = try makeStore()
+        let group = UUID()
+        let future = Date().addingTimeInterval(3600)
+        let valid = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .reminder, title: "صالح", project: nil, due: future))
+        #expect(store.reviewReadiness(valid.id) == .ready)
+
+        let past = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .reminder, title: "ماضٍ", project: nil,
+                             due: Date().addingTimeInterval(-3600)))
+        let pastReason = try #require(store.reviewReadiness(past.id).reason)
+        #expect(pastReason.contains("موعدًا"))
+        // Fixing the current draft is enough; the original proposal is not the source of truth.
+        var fixed = try #require(store.reviewDraft(past.id))
+        fixed.due = future
+        past.reviewDraftData = try JSONEncoder().encode(fixed)
+        try store.context.save()
+        #expect(store.reviewReadiness(past.id).isReady)
+
+        let unknown = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .note, title: "مجهول",
+                             project: "مشروع غير موجود", due: nil))
+        let unknownReason = try #require(store.reviewReadiness(unknown.id).reason)
+        #expect(unknownReason.contains("مشروع غير موجود"))
+    }
+
+    @Test func lowConfidenceAndPendingQuestionBlockBatchSave() throws {
+        let (store, _) = try makeStore()
+        let group = UUID()
+        let low = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .note, title: "ثقة", project: nil, due: nil),
+            confidence: 0.4)
+        #expect(store.reviewReadiness(low.id).reason?.contains("ثقة منخفضة") == true)
+
+        let asked = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .note, title: "سؤال", project: nil, due: nil),
+            question: "هل تقصد ملاحظة أم مهمة؟")
+        #expect(store.reviewReadiness(asked.id).reason == "هل تقصد ملاحظة أم مهمة؟")
+    }
+
+    @Test func groupSaveSavesReadyItemsOnlyAndRetriesTheRest() async throws {
+        let (store, notifications) = try makeStore()
+        let group = UUID()
+        let ready = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .reminder, title: "جاهز", project: nil,
+                             due: Date().addingTimeInterval(3600)))
+        let past = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .reminder, title: "ماضٍ", project: nil,
+                             due: Date().addingTimeInterval(-60)))
+        let unknown = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "نص", kind: .note, title: "مجهول",
+                             project: "غير موجود", due: nil))
+
+        let first = await store.saveReady(inGroup: group)
+        #expect(first.savedCount == 1)
+        #expect(Set(first.remaining.keys) == Set([past.id, unknown.id]))
+        #expect(first.remaining[past.id]?.contains("موعدًا") == true)
+        #expect(first.remaining[unknown.id]?.contains("غير موجود") == true)
+        #expect(try store.capture(ready.id)?.state == .saved)
+        #expect(try store.item(ready.id)?.title == "جاهز")
+        #expect(try store.item(past.id) == nil)
+        #expect(notifications.scheduleCalls == [ready.id])
+
+        let second = await store.saveReady(inGroup: group)
+        #expect(second.savedCount == 0)
+        #expect(second.remaining.count == 2)
+        #expect(try store.items().count == 1)
+        #expect(try store.item(ready.id)?.title == "جاهز")
+    }
+
+    @Test func failedGroupSaveKeepsReasonAndRetryRunsOnlyRemaining() async throws {
+        let (store, notifications) = try makeStore()
+        let group = UUID()
+        let due = Date().addingTimeInterval(3600)
+        _ = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "أول", kind: .reminder, title: "أول", project: nil, due: due))
+        _ = try insertReview(in: store, group: group,
+            draft: ItemDraft(transcript: "ثانٍ", kind: .reminder, title: "ثانٍ", project: nil, due: due))
+
+        notifications.fail = true
+        let failed = await store.saveReady(inGroup: group)
+        #expect(failed.savedCount == 0)
+        #expect(failed.remaining.count == 2)
+        #expect(failed.remaining.values.allSatisfy { !$0.isEmpty })
+
+        notifications.fail = false
+        let retried = await store.saveReady(inGroup: group)
+        #expect(retried.savedCount == 2)
+        #expect(retried.remaining.isEmpty)
+        #expect(try store.items().count == 2)
+    }
 }
 
 
@@ -986,6 +1096,8 @@ private enum PreviousAssistantSchema: VersionedSchema {
             #expect(store.contentSession(item)?.baseline.alertType == .notification)
         }
     }
+
+
 }
 
 
