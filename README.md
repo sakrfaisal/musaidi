@@ -10,6 +10,20 @@ Musaidi is an Arabic-first iPhone app that turns voice and text into organized n
 
 Screenshots use sample data from the app's debug preview.
 
+## What's new in 1.4.6 · الجديد في 1.4.6
+
+- **Durable alerts.** Alert state is independent of whether an item is visible: a reminder that needs repair says so instead of vanishing, completed reminders are never re-armed, and snooze/complete actions taken from a notification survive relaunch.
+- **Two-phase saves.** Editing an existing item schedules the new alert before writing content, and text-only edits no longer reschedule it.
+- **Clear network messages.** Timeouts and dropped connections show a short Arabic message; the capture stays queued on the device and retries automatically.
+- **Swipe to delete review cards.** Drag a card under review to the right to delete it, with confirmation. A group card deletes only its unsaved members.
+- Includes the earlier quick wins: saved items stay visible, completed reminders stay completed, and the alarm screen reports its real state.
+
+## Verification · حالة التحقق
+
+- 196 core tests (`swift test`) and 117 iOS integration tests (`xcodebuild test`) pass.
+- AlarmKit behavior on a physical device (same-identifier replacement, snooze, ringing, notification-to-alarm conversion) is **not fully verified** yet. Some device checks passed on iOS 26; others are still pending.
+- iOS 17–25 runtime behavior is **unverified** because no device with an older OS is available.
+
 ## Features
 
 - Capture audio or text and queue processing while offline.
