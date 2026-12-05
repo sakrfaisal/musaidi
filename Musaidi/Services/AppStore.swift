@@ -921,7 +921,7 @@ struct GroupSaveResult: Equatable {
         // Persist the user's confirmed intent first, so a crash cannot resurrect a deleted reminder.
         notifications.cancel(id: id)
         alertStates[id] = nil
-        if playback.isPlaying(id: id) {
+        if playback.isActive(id: id) {
             playback.stop()
         }
 
@@ -955,12 +955,86 @@ struct GroupSaveResult: Equatable {
         context.insert(Project(name: name)); try persist()
     }
 
+    enum ProjectRenameError: LocalizedError, Equatable {
+        case duplicate
+        var errorDescription: String? { "يوجد مشروع آخر بهذا الاسم بالفعل." }
+    }
+
+    func renameProject(_ project: Project, to rawName: String) throws {
+        guard !isBusy else { return }
+        let newName = rawName.trimmed
+        guard !newName.isEmpty, newName.count <= 100 else { throw InputError.invalidFields }
+        let oldName = project.name
+        guard newName != oldName else { return }
+        guard try !projectNames().contains(newName) else { throw ProjectRenameError.duplicate }
+
+        for item in try items() where item.project == oldName {
+            item.project = newName
+        }
+
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        for capture in try captures() where capture.state != .saved {
+            guard let data = capture.reviewDraftData,
+                  var draft = try? decoder.decode(ItemDraft.self, from: data),
+                  draft.project == oldName else { continue }
+            draft.project = newName
+            capture.reviewDraftData = try encoder.encode(draft)
+        }
+
+        project.name = newName
+        try persist()
+    }
+
     func deleteProject(_ project: Project) {
         guard !isBusy else { return }
         do {
             for item in try items() where item.project == project.name { item.project = nil }
             context.delete(project); try persist()
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    @discardableResult func deleteAllPendingCaptures() -> Int {
+        guard !isBusy, !recorder.isRecording else { return 0 }
+        let pending = (try? captures())?.filter { $0.state != .saved } ?? []
+        var deleted = 0
+        for capture in pending {
+            if deleteCapture(id: capture.id) {
+                deleted += 1
+            }
+        }
+        return deleted
+    }
+
+    func exportBackup(format: BackupExporter.ExportFormat) throws -> URL {
+        let readyItems = try items().filter(\.isReady)
+        let projects = try projectNames()
+        let exportItems = readyItems.map { item in
+            ExportItem(
+                id: item.id,
+                createdAt: item.createdAt,
+                kind: item.kind,
+                title: item.title,
+                transcript: item.transcript,
+                notes: item.notes,
+                project: item.project,
+                due: item.due,
+                completedAt: item.completedAt,
+                alertType: item.alertType
+            )
+        }
+        let snapshot = BackupSnapshot(exportedAt: Date(), projects: projects, items: exportItems)
+        let data: Data
+        switch format {
+        case .json:
+            data = try BackupExporter.encodeJSON(snapshot)
+        case .markdown:
+            data = Data(BackupExporter.renderMarkdown(snapshot).utf8)
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(BackupExporter.suggestedFilename(for: format))
+        try data.write(to: url, options: .atomic)
+        return url
     }
 }
 

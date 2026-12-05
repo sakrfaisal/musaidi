@@ -35,6 +35,7 @@ struct HomeView: View {
     }()
     @State private var destination: Destination?
     @State private var pendingDeletion: Capture?
+    @State private var confirmingClearAllPending = false
     @State private var showingRecorder = false
     @State private var undoTarget: SavedItem?
     @State private var undoing = false
@@ -105,6 +106,18 @@ struct HomeView: View {
             Button("إلغاء", role: .cancel) { pendingDeletion = nil }
         } message: {
             Text("يُحذف التسجيل عند حذف آخر عنصر مرتبط به. لا يمكن التراجع.")
+        }
+        .confirmationDialog(
+            "حذف جميع المراجعات المعلّقة (\(pending.count.formatted(.number.locale(Theme.locale))))؟",
+            isPresented: $confirmingClearAllPending,
+            titleVisibility: .visible
+        ) {
+            Button("حذف الكل وتسجيلاتها", role: .destructive) {
+                _ = store.deleteAllPendingCaptures()
+            }
+            Button("إلغاء", role: .cancel) {}
+        } message: {
+            Text("ستُحذف جميع العناصر غير المحفوظة وتسجيلاتها الصوتية. لن تتأثر العناصر المحفوظة في مكتبتك.")
         }
     }
 
@@ -222,30 +235,75 @@ struct HomeView: View {
     private var pendingSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             if pending.count > 1 {
-                SectionTitle(title: "المحتوى الوارد").padding(.bottom, 6)
+                HStack {
+                    SectionTitle(title: "المحتوى الوارد")
+                    Button("حذف الكل", role: .destructive) {
+                        confirmingClearAllPending = true
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize()
+                    .musaidiTouchTarget(minHeight: 44)
+                    .disabled(store.isBusy || store.recorder.isRecording)
+                }
+                .padding(.bottom, 6)
             }
             ForEach(pending) { capture in
-                SwipeToDeleteRow(onDelete: { requestDeletion(capture) }) {
-                    Button { destination = .capture(capture) } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            if capture.state == .processing || capture.state == .recording || (capture.state == .committing && store.isSaving) {
-                                ProgressView().tint(Theme.action).frame(width: 24)
-                            } else {
-                                Image(systemName: capture.state == .review ? "text.badge.checkmark" : "clock")
-                                    .foregroundStyle(Theme.action).frame(width: 24)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(capture.state.presentationTitle).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                                Text(capture.message ?? capture.text ?? "حُفظ التسجيل على جهازك")
-                                    .font(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(Theme.secondaryInk)
-                        }.padding(.vertical, 12).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                Button { destination = .capture(capture) } label: {
+                    HStack(alignment: .center, spacing: 12) {
+                        if capture.state == .processing || capture.state == .recording || (capture.state == .committing && store.isSaving) {
+                            ProgressView().tint(Theme.action).frame(width: 24)
+                        } else {
+                            Image(systemName: capture.state == .review ? "text.badge.checkmark" : "clock")
+                                .foregroundStyle(Theme.action).frame(width: 24)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(pendingTitle(for: capture)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                            Text(pendingSubtitle(for: capture))
+                                .font(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(Theme.secondaryInk)
+                    }.padding(.vertical, 12).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button("مراجعة", systemImage: "doc.text.magnifyingglass") {
+                        destination = .capture(capture)
+                    }
+                    if capture.state == .rejected || capture.state == .queued {
+                        Button("إعادة المعالجة", systemImage: "arrow.clockwise") {
+                            store.retry(capture)
+                        }
+                        .disabled(store.isBusy || store.recorder.isRecording)
+                    }
+                    Divider()
+                    Button("حذف", systemImage: "trash", role: .destructive) {
+                        requestDeletion(capture)
+                    }
+                    .disabled(store.isBusy || store.recorder.isRecording)
+                }
+                .accessibilityAction(named: "حذف") {
+                    requestDeletion(capture)
                 }
                 if capture.id != pending.last?.id { Divider().overlay(Theme.border) }
             }
         }
+    }
+
+    private func pendingTitle(for capture: Capture) -> String {
+        if let draftTitle = store.reviewDraft(capture.id)?.title.trimmed, !draftTitle.isEmpty {
+            return draftTitle
+        }
+        return capture.state.presentationTitle
+    }
+
+    private func pendingSubtitle(for capture: Capture) -> String {
+        let hasDraftTitle = store.reviewDraft(capture.id)?.title.trimmed.isEmpty == false
+        let detail = capture.message ?? capture.text ?? "حُفظ التسجيل على جهازك"
+        if hasDraftTitle {
+            return "\(capture.state.presentationTitle) · \(detail)"
+        }
+        return detail
     }
 
     private var agendaSection: some View {

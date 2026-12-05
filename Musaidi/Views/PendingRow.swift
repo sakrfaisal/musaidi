@@ -35,7 +35,7 @@ struct PendingRow: View {
                 if capture.state == .rejected {
                     Button("إعادة المعالجة") { store.retry(capture) }
                 }
-            }.foregroundStyle(capture.state == .rejected ? Color.red : Theme.blue)
+            }.foregroundStyle(capture.state == .rejected ? Theme.danger : Theme.action)
             Text(capture.text ?? "تسجيل صوتي · \(Theme.date(capture.createdAt))")
                 .font(.subheadline).lineLimit(3)
                 .textSelection(.enabled)

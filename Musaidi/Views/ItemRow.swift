@@ -141,9 +141,7 @@ struct ItemRow: View {
     private func snooze(to date: Date) {
         Haptics.playSelection()
         Task {
-            var draft = item.draft
-            draft.due = date
-            await store.save(id: item.id, draft: draft)
+            await store.snooze(id: item.id, to: date)
         }
     }
 }

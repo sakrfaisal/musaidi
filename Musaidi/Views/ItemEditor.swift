@@ -26,6 +26,7 @@ struct ItemEditor: View {
     @State private var addingProject = false
     @State private var newProjectName = ""
     @State private var confirmingDiscard = false
+    @State private var confirmingDelete = false
     @State private var editingContent = false
     @State private var showingDate = false
     @State private var showingDetails = false
@@ -190,17 +191,45 @@ struct ItemEditor: View {
                     .disabled(store.isSaving || store.isAssisting)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(
-                        item: currentDraft.formattedMarkdown,
-                        subject: Text(title.trimmed.isEmpty ? "ملاحظة" : title.trimmed),
-                        message: Text(title.trimmed.isEmpty ? "ملاحظة" : title.trimmed)
-                    ) {
-                        Label("مشاركة", systemImage: "square.and.arrow.up")
+                    if !isSavedItem {
+                        Menu {
+                            ShareLink(
+                                item: currentDraft.formattedMarkdown,
+                                subject: Text(title.trimmed.isEmpty ? "ملاحظة" : title.trimmed),
+                                message: Text(title.trimmed.isEmpty ? "ملاحظة" : title.trimmed)
+                            ) {
+                                Label("مشاركة", systemImage: "square.and.arrow.up")
+                            }
+                            .disabled(title.trimmed.isEmpty && transcript.trimmed.isEmpty)
+
+                            Divider()
+
+                            Button(role: .destructive) {
+                                confirmingDelete = true
+                            } label: {
+                                Label("حذف المراجعة", systemImage: "trash")
+                            }
+                            .disabled(store.isBusy)
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.title3)
+                                .foregroundStyle(Theme.action)
+                                .musaidiTouchTarget(minSize: 44)
+                        }
+                        .accessibilityLabel("خيارات المراجعة")
+                    } else {
+                        ShareLink(
+                            item: currentDraft.formattedMarkdown,
+                            subject: Text(title.trimmed.isEmpty ? "ملاحظة" : title.trimmed),
+                            message: Text(title.trimmed.isEmpty ? "ملاحظة" : title.trimmed)
+                        ) {
+                            Label("مشاركة", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(title.trimmed.isEmpty && transcript.trimmed.isEmpty)
+                        .musaidiTouchTarget(minSize: 44)
+                        .accessibilityLabel("مشاركة العنصر")
+                        .accessibilityHint("مشاركة المسودة الحالية بصيغة Markdown")
                     }
-                    .disabled(title.trimmed.isEmpty && transcript.trimmed.isEmpty)
-                    .musaidiTouchTarget(minSize: 44)
-                    .accessibilityLabel("مشاركة العنصر")
-                    .accessibilityHint("مشاركة المسودة الحالية بصيغة Markdown")
                 }
             }
             .confirmationDialog("إنشاء مشروع «\(suggestedProject ?? "")»؟", isPresented: $creatingProject, titleVisibility: .visible) {
@@ -242,6 +271,18 @@ struct ItemEditor: View {
                     } catch { editorError = error.localizedDescription }
                 }
                 Button("متابعة التعديل", role: .cancel) {}
+            }
+            .confirmationDialog("حذف هذه المراجعة؟", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button("حذف المراجعة وتسجيلها", role: .destructive) {
+                    if store.playback.isPlaying(id: id) {
+                        store.playback.stop()
+                    }
+                    _ = store.deleteCapture(id: id)
+                    closeEditor()
+                }
+                Button("إلغاء", role: .cancel) {}
+            } message: {
+                Text("يُحذف التسجيل عند حذف آخر عنصر مرتبط به. لا يمكن التراجع.")
             }
             .interactiveDismissDisabled(store.isBusy || hasChanges)
             .onAppear {

@@ -10,11 +10,35 @@ struct ItemDetailView: View {
 
     @State private var editing = false
     @State private var confirmingDelete = false
+    @State private var snoozingCustom = false
     @State private var hasAudio = false
+    @State private var audioDuration: TimeInterval = 0
+    @State private var isScrubbing = false
+    @State private var scrubbedTime: TimeInterval = 0
     @State private var playbackError: String?
 
     private var isPlaying: Bool {
         store.playback.isPlaying(id: item.id)
+    }
+
+    private var isActiveAudio: Bool {
+        store.playback.isActive(id: item.id)
+    }
+
+    private var isPausedAudio: Bool {
+        isActiveAudio && store.playback.isPaused
+    }
+
+    private var effectiveDuration: TimeInterval {
+        (isActiveAudio && store.playback.duration > 0) ? store.playback.duration : audioDuration
+    }
+
+    private var displayedTime: TimeInterval {
+        isScrubbing ? scrubbedTime : (isActiveAudio ? store.playback.currentTime : 0)
+    }
+
+    private var canComplete: Bool {
+        item.kind == .reminder && item.completedAt == nil
     }
 
     var body: some View {
@@ -22,6 +46,10 @@ struct ItemDetailView: View {
             VStack(alignment: .leading, spacing: 22) {
                 // Header: Title & Badges
                 headerSection
+
+                if canComplete {
+                    reminderActionsSection
+                }
 
                 // Audio Player Section (if has recorded audio)
                 if hasAudio {
@@ -97,13 +125,19 @@ struct ItemDetailView: View {
         }
         .onAppear {
             hasAudio = store.hasAudio(id: item.id)
+            if hasAudio {
+                audioDuration = (try? store.audioURL(id: item.id)).flatMap(AudioFiles.duration(of:)) ?? 0
+            }
         }
         .sheet(isPresented: $editing) {
             ItemEditor(id: item.id, draft: item.draft)
         }
+        .sheet(isPresented: $snoozingCustom) {
+            CustomSnoozeSheet(item: item)
+        }
         .confirmationDialog("حذف «\(item.title)»؟", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("حذف العنصر والتسجيل", role: .destructive) {
-                if store.playback.isPlaying(id: item.id) {
+                if store.playback.isActive(id: item.id) {
                     store.playback.stop()
                 }
                 store.deleteCapture(id: item.id)
@@ -114,7 +148,7 @@ struct ItemDetailView: View {
             Text("سيُحذف العنصر نهائيًا والتسجيل الصوتي المرتبط به.")
         }
         .onDisappear {
-            if store.playback.isPlaying(id: item.id) {
+            if store.playback.isActive(id: item.id) {
                 store.playback.stop()
             }
         }
@@ -146,36 +180,118 @@ struct ItemDetailView: View {
         }.padding(.vertical, 4)
     }
 
+    // MARK: - Reminder Quick Actions
+
+    private var reminderActionsSection: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Button {
+                store.complete(item)
+            } label: {
+                Label("إتمام التذكير", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.onAction)
+                    .musaidiTouchTarget(minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.action)
+            .disabled(store.isSaving || store.isRestoring)
+
+            Menu {
+                Button("بعد ساعة", systemImage: "hourglass") { snooze(to: QuickSnooze.plusOneHour()) }
+                if let tonight = QuickSnooze.tonight8PM() {
+                    Button("مساء اليوم (8 م)", systemImage: "moon") { snooze(to: tonight) }
+                } else {
+                    Button("مساء الغد (8 م)", systemImage: "moon") { snooze(to: QuickSnooze.next8PM()) }
+                }
+                Button("صباح الغد (9 ص)", systemImage: "sun.max") { snooze(to: QuickSnooze.tomorrow9AM()) }
+                Divider()
+                Button("تاريخ مخصص…", systemImage: "calendar") { snoozingCustom = true }
+            } label: {
+                Label("تأجيل", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.action)
+                    .musaidiTouchTarget(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .tint(Theme.action)
+            .disabled(store.isBusy)
+        }
+    }
+
     // MARK: - Audio Playback Section
 
     private var audioSection: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            Button(action: togglePlayback) {
-                Label(isPlaying ? "إيقاف الصوت" : "استماع للمصدر", systemImage: isPlaying ? "stop.fill" : "play.fill")
+        return VStack(alignment: .leading, spacing: 10) {
+            layout {
+                Button(action: togglePlayback) {
+                    Label(
+                        isPlaying ? "إيقاف مؤقت" : (isPausedAudio ? "متابعة الصوت" : "استماع للمصدر"),
+                        systemImage: isPlaying ? "pause.fill" : "play.fill"
+                    )
                     .font(.subheadline.weight(.medium)).foregroundStyle(Theme.action)
                     .musaidiTouchTarget(minHeight: 44)
-            }.buttonStyle(.plain)
-            Spacer(minLength: 0)
-            Menu {
-                Picker("سرعة التشغيل", selection: Binding(
-                    get: { store.playback.playbackRate },
-                    set: { store.playback.setRate($0); Haptics.playSelection() }
-                )) {
-                    ForEach(PlaybackRate.allCases) { rate in Text(rate.label).tag(rate) }
+                }.buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Menu {
+                    Picker("سرعة التشغيل", selection: Binding(
+                        get: { store.playback.playbackRate },
+                        set: { store.playback.setRate($0); Haptics.playSelection() }
+                    )) {
+                        ForEach(PlaybackRate.allCases) { rate in Text(rate.label).tag(rate) }
+                    }
+                } label: {
+                    Label(store.playback.playbackRate.label, systemImage: "chevron.up.chevron.down")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink)
+                        .musaidiTouchTarget(minSize: 44)
+                } primaryAction: {
+                    let rate = store.playback.cycleRate()
+                    Haptics.playSelection()
+                    VoiceOverAnnouncement.broadcast(rate.voiceOverLabel)
+                }.accessibilityLabel("سرعة التشغيل: \(store.playback.playbackRate.label)")
+            }
+
+            if effectiveDuration > 0 {
+                VStack(spacing: 4) {
+                    Slider(
+                        value: Binding(
+                            get: { displayedTime },
+                            set: { scrubbedTime = $0 }
+                        ),
+                        in: 0...effectiveDuration,
+                        onEditingChanged: { editing in
+                            if editing {
+                                isScrubbing = true
+                                scrubbedTime = displayedTime
+                            } else {
+                                isScrubbing = false
+                                seekAudio(to: scrubbedTime)
+                            }
+                        }
+                    )
+                    .tint(Theme.action)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel("موضع التشغيل")
+                    .accessibilityValue("\(BackupExporter.formatDuration(displayedTime)) من \(BackupExporter.formatDuration(effectiveDuration))")
+
+                    HStack {
+                        Text(BackupExporter.formatDuration(displayedTime))
+                        Spacer(minLength: 0)
+                        Text(BackupExporter.formatDuration(effectiveDuration))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Theme.secondaryInk)
+                    .environment(\.layoutDirection, .leftToRight)
                 }
-            } label: {
-                Label(store.playback.playbackRate.label, systemImage: "chevron.up.chevron.down")
-                    .font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink)
-                    .musaidiTouchTarget(minSize: 44)
-            } primaryAction: {
-                let rate = store.playback.cycleRate()
-                Haptics.playSelection()
-                VoiceOverAnnouncement.broadcast(rate.voiceOverLabel)
-            }.accessibilityLabel("سرعة التشغيل: \(store.playback.playbackRate.label)")
-        }.padding(12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .padding(12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     // MARK: - Structured Content Section
@@ -253,8 +369,11 @@ struct ItemDetailView: View {
         playbackError = nil
         do {
             if isPlaying {
-                store.playback.stop()
+                store.playback.pause()
                 Haptics.playRecordStop()
+            } else if isPausedAudio {
+                store.playback.resume()
+                Haptics.playRecordStart()
             } else {
                 let url = try store.audioURL(id: item.id)
                 try store.playback.play(id: item.id, url: url)
@@ -262,6 +381,28 @@ struct ItemDetailView: View {
             }
         } catch {
             playbackError = "تعذّر تشغيل الصوت: \(error.localizedDescription)"
+        }
+    }
+
+    private func seekAudio(to time: TimeInterval) {
+        playbackError = nil
+        do {
+            if isActiveAudio {
+                store.playback.seek(to: time)
+            } else {
+                let url = try store.audioURL(id: item.id)
+                try store.playback.play(id: item.id, url: url)
+                store.playback.seek(to: time)
+            }
+        } catch {
+            playbackError = "تعذّر تشغيل الصوت: \(error.localizedDescription)"
+        }
+    }
+
+    private func snooze(to date: Date) {
+        Haptics.playSelection()
+        Task {
+            await store.snooze(id: item.id, to: date)
         }
     }
 }

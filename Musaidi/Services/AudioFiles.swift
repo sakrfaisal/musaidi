@@ -137,6 +137,12 @@ enum AudioFiles {
         let url = try url(for: filename)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
+
+    static func duration(of url: URL) -> TimeInterval? {
+        guard let file = try? AVAudioFile(forReading: url),
+              file.processingFormat.sampleRate > 0 else { return nil }
+        return Double(file.length) / file.processingFormat.sampleRate
+    }
 }
 
 // MARK: - Audio Playback Coordinator
@@ -146,6 +152,10 @@ enum AudioFiles {
     private var sessionActive = false
     private(set) var currentID: UUID?
     private(set) var playbackRate: PlaybackRate = .normal
+    private(set) var currentTime: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var isPaused: Bool = false
+    @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
 
@@ -156,6 +166,7 @@ enum AudioFiles {
     var isPlaying: Bool { player?.isPlaying == true }
 
     deinit {
+        progressTask?.cancel()
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
@@ -167,6 +178,11 @@ enum AudioFiles {
     /// Checks if a specific item or capture ID is currently playing
     func isPlaying(id: UUID) -> Bool {
         currentID == id && isPlaying
+    }
+
+    /// Checks if a specific item or capture ID is active (playing or paused)
+    func isActive(id: UUID) -> Bool {
+        currentID == id
     }
 
     /// Updates playback rate dynamically during active playback or sets rate for future playback
@@ -203,11 +219,42 @@ enum AudioFiles {
             player = audio
             guard audio.play() else { throw CocoaError(.fileReadCorruptFile) }
             currentID = id
+            duration = audio.duration
+            currentTime = 0
+            isPaused = false
             setupObservers()
+            startProgressUpdates()
         } catch {
             stop()
             throw error
         }
+    }
+
+    /// Pauses active playback without releasing the audio session
+    func pause() {
+        guard let player, player.isPlaying else { return }
+        player.pause()
+        currentTime = player.currentTime
+        isPaused = true
+        progressTask?.cancel()
+        progressTask = nil
+    }
+
+    /// Resumes previously paused playback
+    func resume() {
+        guard let player, isPaused else { return }
+        player.rate = playbackRate.rawValue
+        guard player.play() else { return }
+        isPaused = false
+        startProgressUpdates()
+    }
+
+    /// Seeks to a specific playback timestamp in seconds
+    func seek(to time: TimeInterval) {
+        guard let player else { return }
+        let clamped = min(max(0, time), max(0, player.duration))
+        player.currentTime = clamped
+        currentTime = clamped
     }
 
     /// Toggles playback for the specified item ID and URL
@@ -221,13 +268,29 @@ enum AudioFiles {
 
     /// Stops playback and deactivates the audio session cleanly
     func stop() {
+        progressTask?.cancel()
+        progressTask = nil
         removeObservers()
         guard player != nil || sessionActive else { return }
         player?.stop()
         player = nil
         currentID = nil
+        currentTime = 0
+        duration = 0
+        isPaused = false
         sessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func startProgressUpdates() {
+        progressTask?.cancel()
+        progressTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, let player = self.player, player.isPlaying else { break }
+                self.currentTime = player.currentTime
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 
     // MARK: - Observer Management

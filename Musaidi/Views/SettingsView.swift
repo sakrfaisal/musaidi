@@ -10,6 +10,8 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @State private var showingProjects = false
     @State private var showingOnboarding = false
+    @State private var exportedFile: ExportedFile?
+    @State private var exportError: String?
 
     var body: some View {
         Form {
@@ -24,7 +26,7 @@ struct SettingsView: View {
                             Spacer()
                             if appearance == option.rawValue {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(Theme.blue)
+                                    .foregroundStyle(Theme.action)
                             }
                         }
                         .frame(minHeight: 44)
@@ -180,6 +182,36 @@ struct SettingsView: View {
             }
 
             Section {
+                Button {
+                    export(.json)
+                } label: {
+                    Label("تصدير كملف JSON", systemImage: "doc.badge.arrow.up")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(store.isBusy || store.recorder.isRecording)
+
+                Button {
+                    export(.markdown)
+                } label: {
+                    Label("تصدير كملف Markdown", systemImage: "doc.richtext")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(store.isBusy || store.recorder.isRecording)
+
+                if let exportError {
+                    Text(exportError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                }
+            } header: {
+                Text("النسخ الاحتياطي والتصدير").foregroundStyle(Theme.secondaryInk)
+            } footer: {
+                Text("يصدّر العناصر المحفوظة والمشاريع فقط دون التسجيلات الصوتية، لحفظها في الملفات أو مشاركتها.").foregroundStyle(Theme.secondaryInk)
+            }.listRowBackground(Theme.surface)
+
+            Section {
                 Label("تُحفظ التسجيلات والعناصر على جهازك.", systemImage: "iphone")
                 Label("يُرسل الصوت أو النص إلى Google Gemini لتحليله، مع وقت التسجيل والمنطقة الزمنية وأسماء المشاريع وأسلوب المساعد المختار.", systemImage: "network")
             } header: {
@@ -212,6 +244,20 @@ struct SettingsView: View {
         .navigationTitle("الإعدادات")
         .toolbarBackground(Theme.background, for: .navigationBar)
         .sheet(isPresented: $showingProjects) { ProjectsView() }
+        .sheet(item: $exportedFile) { file in
+            ActivityShareSheet(url: file.url)
+        }
+    }
+
+    private func export(_ format: BackupExporter.ExportFormat) {
+        exportError = nil
+        do {
+            let url = try store.exportBackup(format: format)
+            Haptics.playSelection()
+            exportedFile = ExportedFile(url: url)
+        } catch {
+            exportError = "تعذّر تصدير النسخة الاحتياطية: \(error.localizedDescription)"
+        }
     }
 
     private var appVersion: String {
@@ -221,4 +267,19 @@ struct SettingsView: View {
     private var appBuild: String {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "10"
     }
+}
+
+private struct ExportedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

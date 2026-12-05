@@ -388,7 +388,7 @@ extension NotificationService {
         }
         let attributes = AlarmAttributes(
             presentation: AlarmPresentation(alert: alert, countdown: .init(title: "غفوة · مساعدي")),
-            metadata: MusaidiAlarmMetadata(title: title), tintColor: Color.blue)
+            metadata: MusaidiAlarmMetadata(title: title), tintColor: Theme.action)
         let configuration = AlarmManager.AlarmConfiguration(
             countdownDuration: Alarm.CountdownDuration(preAlert: nil, postAlert: 300),
             schedule: .fixed(due), attributes: attributes, sound: .default)

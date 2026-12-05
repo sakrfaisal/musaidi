@@ -10,7 +10,16 @@ struct ProjectsView: View {
     @State private var name = ""
     @State private var deleting: Project?
     @State private var showingDelete = false
+    @State private var renaming: Project?
+    @State private var renameText = ""
     @State private var message: String?
+
+    private var renamingBinding: Binding<Bool> {
+        Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }
+        )
+    }
 
     private var canAddProject: Bool {
         !name.trimmed.isEmpty && !store.isBusy
@@ -58,7 +67,7 @@ struct ProjectsView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "folder.badge.questionmark")
                                 .font(.title3)
-                                .foregroundStyle(Theme.blue.opacity(0.8))
+                                .foregroundStyle(Theme.action.opacity(0.8))
                             Text("أضف أسماء مشاريعك هنا. لن ننشئ مشاريع تلقائيًا.")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.secondaryInk)
@@ -70,7 +79,7 @@ struct ProjectsView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "folder")
                                 .font(.headline)
-                                .foregroundStyle(Theme.blue)
+                                .foregroundStyle(Theme.action)
 
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(project.name).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
@@ -80,13 +89,26 @@ struct ProjectsView: View {
 
                             Spacer()
 
+                            Button {
+                                renaming = project
+                                renameText = project.name
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.body)
+                                    .foregroundStyle(store.isBusy ? Color.secondary : Theme.action)
+                                    .musaidiTouchTarget(minSize: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("إعادة تسمية مشروع \(project.name)")
+                            .disabled(store.isBusy)
+
                             Button(role: .destructive) {
                                 deleting = project
                                 showingDelete = true
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.body)
-                                    .foregroundStyle(store.isBusy ? Color.secondary : Color.red)
+                                    .foregroundStyle(store.isBusy ? Color.secondary : Theme.danger)
                                     .musaidiTouchTarget(minSize: 44)
                             }
                             .buttonStyle(.borderless)
@@ -128,8 +150,33 @@ struct ProjectsView: View {
                     deleting = nil
                 }
             }
+            .alert("إعادة تسمية المشروع", isPresented: renamingBinding) {
+                TextField("اسم المشروع الجديد", text: $renameText)
+                Button("حفظ") {
+                    performRename()
+                }
+                .disabled(renameText.trimmed.isEmpty)
+                Button("إلغاء", role: .cancel) {
+                    renaming = nil
+                }
+            } message: {
+                Text("سيُحدَّث اسم المشروع في جميع العناصر المرتبطة به.")
+            }
         }
         .tint(Theme.action)
+    }
+
+    private func performRename() {
+        guard let project = renaming else { return }
+        do {
+            try store.renameProject(project, to: renameText)
+            message = nil
+            renaming = nil
+            Haptics.playSelection()
+        } catch {
+            message = error.localizedDescription
+            renaming = nil
+        }
     }
 
     private func addProject() {
