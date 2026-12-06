@@ -9,13 +9,18 @@ extension AppStore {
     /// fixed the project, date, or type in the editor since then.
     func reviewReadiness(_ id: UUID, now: Date = Date()) -> ReviewReadiness {
         guard let capture = try? capture(id) else { return .blocked("العنصر غير موجود.") }
+        return reviewReadiness(capture, projects: nil, now: now)
+    }
+
+    func reviewReadiness(_ capture: Capture, projects cachedProjects: [String]?, now: Date = Date()) -> ReviewReadiness {
         switch capture.state {
         case .saved: return .saved
         case .review, .committing: break
         default: return .blocked("العنصر بانتظار المعالجة. أعد المحاولة بعد اكتمالها.")
         }
         if let readError = capture.reviewReadError { return .blocked(readError) }
-        guard let draft = reviewDraft(id) else {
+        guard let data = capture.reviewDraftData,
+              let draft = try? JSONDecoder().decode(ItemDraft.self, from: data) else {
             if let message = capture.message?.trimmed, !message.isEmpty { return .blocked(message) }
             return .blocked("لا توجد مسودة صالحة. افتح العنصر أو أعد المعالجة.")
         }
@@ -42,7 +47,11 @@ extension AppStore {
             }
         }
         let projects: [String]
-        do { projects = try projectNames() } catch { return .blocked("تعذّرت قراءة المشاريع.") }
+        if let cachedProjects {
+            projects = cachedProjects
+        } else {
+            do { projects = try projectNames() } catch { return .blocked("تعذّرت قراءة المشاريع.") }
+        }
         do {
             try ProposalValidator.validateForSave(draft, projects: projects, now: now)
             return .ready
@@ -122,9 +131,10 @@ extension AppStore {
         return GroupSaveResult(savedCount: savedCount, remaining: remaining)
     }
 
-    func analyze(input: CaptureInput, persona: AssistantPersona) async throws -> AnalysisResult {
+    func analyze(input: CaptureInput, persona: AssistantPersona,
+                 onAttempt: (@MainActor @Sendable (Int, Int) -> Void)? = nil) async throws -> AnalysisResult {
         if let analysisProvider { return try await analysisProvider(input, projectNames(), persona) }
-        return try await assistantClient().analyze(input: input, projects: projectNames(), persona: persona)
+        return try await assistantClient().analyze(input: input, projects: projectNames(), persona: persona, onAttempt: onAttempt)
     }
 
     func assistantClient() -> GeminiClient {
@@ -135,7 +145,10 @@ extension AppStore {
         let analysis = automatic ? ReminderTimePolicy.apply(analysis, source: analysis.transcript,
             capturedAt: capture.createdAt, timeZoneID: capture.timeZoneID) : analysis
         let group = analysis.items.count > 1 ? (capture.groupID ?? UUID()) : capture.groupID
+        let projects = try projectNames()
+        let now = Date()
         var targets: [Capture] = []
+        var firstAssessment: ProposalAssessment?
         // Materialize every child before any await; retries reuse these durable capture IDs.
         for (index, proposal) in analysis.items.enumerated() {
             let target: Capture
@@ -145,10 +158,22 @@ extension AppStore {
                 target.createdAt = capture.createdAt; target.timeZoneID = capture.timeZoneID
                 context.insert(target)
             }
+            let resolvedExplicitAlertType: AlertType?
+            if let explicit = proposal.alertType {
+                resolvedExplicitAlertType = explicit
+            } else if analysis.items.count > 1 {
+                let itemText = proposal.transcript.trimmed != analysis.transcript.trimmed
+                    ? proposal.transcript
+                    : [proposal.title, proposal.notes].compactMap { $0 }.joined(separator: " ")
+                resolvedExplicitAlertType = ProposalValidator.detectAlertType(from: itemText)
+            } else {
+                resolvedExplicitAlertType = nil
+            }
             let normalized = Proposal(transcript: analysis.transcript, type: proposal.type, title: proposal.title,
                 notes: proposal.notes, project: proposal.project, due: proposal.due,
-                confidence: proposal.confidence, question: proposal.question)
-            let assessment = try ProposalValidator.assess(normalized, projects: projectNames(), now: Date())
+                confidence: proposal.confidence, question: proposal.question, alertType: resolvedExplicitAlertType)
+            let assessment = try ProposalValidator.assess(normalized, projects: projects, now: now)
+            if index == 0 { firstAssessment = assessment }
             target.groupID = group; target.text = analysis.transcript
             target.proposalData = try JSONEncoder().encode(normalized)
             target.reviewDraftData = try JSONEncoder().encode(assessment.draft)
@@ -157,8 +182,7 @@ extension AppStore {
             targets.append(target)
         }
         try persist()
-        if automatic, targets.count == 1, let proposal = analysis.items.first,
-           try ProposalValidator.assess(proposal, projects: projectNames(), now: Date()).canSaveAutomatically,
+        if automatic, targets.count == 1, let firstAssessment, firstAssessment.canSaveAutomatically,
            let data = capture.reviewDraftData, let draft = try? JSONDecoder().decode(ItemDraft.self, from: data) {
             await save(id: capture.id, draft: draft)
         }
@@ -211,13 +235,25 @@ extension AppStore {
             try persist()
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
             let history = String(decoding: try encoder.encode(turns), as: UTF8.self)
-            let text = "استكمل المراجعة ولا تنشئ ملاحظة من الإجابة. التفريغ الأصلي ثابت. المسودة الحالية وتعديلات المستخدم مرجع؛ غيّر فقط ما توضحه الإجابة. وقت التسجيل للأوقات النسبية في الأصل، وansweredAt للأوقات النسبية في كل إجابة. إذا كانت هذه مجموعة فلا تفصل هذا العنصر مرة أخرى. السياق JSON:\n" + history
+            let text = "استكمل المراجعة ولا تنشئ ملاحظة من الإجابة. التفريغ الأصلي ثابت. المسودة الحالية وتعديلات المستخدم مرجع؛ غيّر فقط ما توضحه الإجابة وحافظ على alertType الحالي ما لم يطلب المستخدم تغييره. وقت التسجيل للأوقات النسبية في الأصل، وansweredAt للأوقات النسبية في كل إجابة. إذا كانت هذه مجموعة فلا تفصل هذا العنصر مرة أخرى. السياق JSON:\n" + history
             let input = CaptureInput(text: text, audio: nil, capturedAt: capture.createdAt, timeZoneID: capture.timeZoneID)
             let result: AnalysisResult
             if let analysisProvider { result = try await analysisProvider(input, projectNames(), persona) }
             else { result = try await assistantClient().clarify(input: input, projects: projectNames(), persona: persona) }
             guard result.items.count == 1, let proposal = result.items.first else { throw InputError.invalidFields }
-            let reviewed = ReminderTimePolicy.apply(AnalysisResult(transcript: draft.transcript, items: [proposal]),
+            let preservedAlertType: AlertType = proposal.type == .reminder ? (proposal.alertType ?? draft.alertType) : .notification
+            let proposalWithAlertType = Proposal(
+                transcript: proposal.transcript,
+                type: proposal.type,
+                title: proposal.title,
+                notes: proposal.notes,
+                project: proposal.project,
+                due: proposal.due,
+                confidence: proposal.confidence,
+                question: proposal.question,
+                alertType: preservedAlertType
+            )
+            let reviewed = ReminderTimePolicy.apply(AnalysisResult(transcript: draft.transcript, items: [proposalWithAlertType]),
                 source: turns.last!.answer, capturedAt: turns.last!.answeredAt, timeZoneID: capture.timeZoneID)
             let normalized = reviewed
             try await applyAnalysis(normalized, capture: capture, automatic: false)

@@ -156,4 +156,72 @@ import Testing
         #expect(BackupExporter.formatDuration(.nan) == "00:00")
         #expect(BackupExporter.formatDuration(.infinity) == "00:00")
     }
+
+    @Test func testDecodeAndValidateAcceptsValidSnapshotAndNormalizesProjects() throws {
+        let item = ExportItem(
+            id: UUID(),
+            createdAt: Date(timeIntervalSince1970: 1_796_400_000),
+            kind: .reminder,
+            title: "  مراجعة التقرير  ",
+            transcript: "راجع التقرير",
+            notes: "   ",
+            project: " العمل ",
+            due: Date(timeIntervalSince1970: 1_800_000_000),
+            completedAt: nil,
+            alertType: .alarm
+        )
+        let snapshot = BackupSnapshot(
+            schemaVersion: 1,
+            exportedAt: Date(timeIntervalSince1970: 1_796_400_000),
+            projects: [" الصحة ", "الصحة"],
+            items: [item]
+        )
+        let data = try BackupExporter.encodeJSON(snapshot)
+        let validated = try BackupExporter.decodeAndValidate(data)
+        #expect(validated.projects == ["الصحة", "العمل"])
+        #expect(validated.items[0].title == "مراجعة التقرير")
+        #expect(validated.items[0].notes == nil)
+        #expect(validated.items[0].project == "العمل")
+        #expect(validated.items[0].alertType == .alarm)
+    }
+
+    @Test func testDecodeAndValidateRejectsUnsupportedAndMalformedBackups() throws {
+        #expect(throws: BackupImportError.invalidFile) {
+            try BackupExporter.decodeAndValidate(Data("not json".utf8))
+        }
+
+        let futureVersion = BackupSnapshot(schemaVersion: 99, projects: [], items: [])
+        #expect(throws: BackupImportError.unsupportedSchemaVersion(99)) {
+            try BackupExporter.decodeAndValidate(try BackupExporter.encodeJSON(futureVersion))
+        }
+
+        let nonReminderWithDue = BackupSnapshot(
+            projects: [],
+            items: [ExportItem(
+                id: UUID(),
+                createdAt: Date(),
+                kind: .note,
+                title: "ملاحظة بموعد",
+                transcript: "نص",
+                due: Date()
+            )]
+        )
+        #expect(throws: BackupImportError.self) {
+            try BackupExporter.decodeAndValidate(try BackupExporter.encodeJSON(nonReminderWithDue))
+        }
+
+        let emptyTitle = BackupSnapshot(
+            projects: [],
+            items: [ExportItem(
+                id: UUID(),
+                createdAt: Date(),
+                kind: .idea,
+                title: "   ",
+                transcript: "فكرة"
+            )]
+        )
+        #expect(throws: BackupImportError.self) {
+            try BackupExporter.decodeAndValidate(try BackupExporter.encodeJSON(emptyTitle))
+        }
+    }
 }

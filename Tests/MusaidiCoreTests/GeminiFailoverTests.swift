@@ -213,4 +213,26 @@ private final class GeminiStub: URLProtocol, @unchecked Sendable {
         _ = try await client(session, keys: ["", "YOUR_GEMINI_API_KEY", " backup "]).propose(input: input, projects: [])
         #expect(sentKeys() == ["backup"])
     }
+
+    @Test func analyzeAndClarifyReportAttemptsAcrossFailover() async throws {
+        let session = session([.http(503, Data()), .http(200, try envelope())])
+        defer { session.invalidateAndCancel() }
+        var analyzeAttempts: [Int] = []
+        let analyzed = try await client(session).analyze(input: input, projects: ["لمسة"]) { attempt, total in
+            analyzeAttempts.append(attempt)
+            #expect(total == 2)
+        }
+        #expect(analyzed.items.count == 1)
+        #expect(analyzeAttempts == [1, 2])
+        #expect(sentKeys() == ["primary", "backup"])
+
+        GeminiStub.reset([.http(429, Data()), .http(200, try envelope())])
+        var clarifyAttempts: [Int] = []
+        let clarified = try await client(session).clarify(input: input, projects: ["لمسة"]) { attempt, total in
+            clarifyAttempts.append(attempt)
+            #expect(total == 2)
+        }
+        #expect(clarified.items.count == 1)
+        #expect(clarifyAttempts == [1, 2])
+    }
 }

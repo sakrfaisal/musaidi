@@ -96,10 +96,12 @@ struct GroupSaveResult: Equatable {
     var isAssisting = false
     var editRecordingID: UUID?
     var editAudioFilename: String?
+    @ObservationIgnored var editPreRecordingSessionData: Data?
     var isProcessing = false
     private(set) var isSaving = false
     var isStartingRecording = false
     var isFinishingRecording = false
+    @ObservationIgnored var finishingValidationID: UUID?
     private(set) var isRestoring = false
     var errorMessage: String? { didSet { errorOffersSettings = false } }
     var errorOffersSettings = false
@@ -120,6 +122,7 @@ struct GroupSaveResult: Equatable {
 
     var persona: AssistantPersona {
         get {
+            access(keyPath: \.persona)
             guard let raw = UserDefaults.standard.string(forKey: AssistantPersona.storageKey),
                   let p = AssistantPersona(rawValue: raw) else {
                 return .default
@@ -127,7 +130,9 @@ struct GroupSaveResult: Equatable {
             return p
         }
         set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: AssistantPersona.storageKey)
+            withMutation(keyPath: \.persona) {
+                UserDefaults.standard.set(newValue.rawValue, forKey: AssistantPersona.storageKey)
+            }
         }
     }
 
@@ -229,10 +234,20 @@ struct GroupSaveResult: Equatable {
             // A completed reminder may legitimately keep or lack a past date, so it is
             // always safe to finish its commit; notes need no date at all.
             for capture in try captures() where capture.state == .committing {
-                guard let item = try item(capture.id) else { continue }
+                guard let item = try item(capture.id) else {
+                    capture.state = .review
+                    capture.message = "لم يكتمل الحفظ السابق. راجع العنصر ثم احفظه."
+                    try persist()
+                    continue
+                }
                 if item.completedAt != nil || item.kind != .reminder
                     || item.due.map({ $0 > Date() }) == true {
                     await save(id: item.id, draft: item.draft, showSuccess: false)
+                } else {
+                    capture.state = .review
+                    capture.message = "انتهى الموعد قبل إتمام الحفظ. اختر موعدًا جديدًا ثم احفظ."
+                    capture.reviewDraftData = try JSONEncoder().encode(item.draft)
+                    try persist()
                 }
             }
 
@@ -342,6 +357,7 @@ struct GroupSaveResult: Equatable {
         // its first save must be treated as new so the retry actually arms the alert.
         let previousDraft = existing?.isReady == true ? existing?.draft : nil
         let previousReady = existing?.isReady
+        let previousAlertState = alertStates[id]
         let previousCapture = try? capture(id)
         let previousCaptureState = previousCapture?.state
         let previousCaptureMessage = previousCapture?.message
@@ -376,11 +392,14 @@ struct GroupSaveResult: Equatable {
                 } else if existing.completedAt != nil {
                     alertStates[id] = .completed
                 } else if let due = previousDraft.due, due > Date() {
-                    do {
-                        try await notifications.schedule(id: id, title: previousDraft.title,
-                                                         due: due, alertType: previousDraft.alertType)
-                        alertStates[id] = .scheduled
-                    } catch {
+                    if let inspected = await notifications.inspect([
+                        ReminderExpectation(id: id, title: previousDraft.title, due: due, alertType: previousDraft.alertType)
+                    ]), let state = inspected[id] {
+                        alertStates[id] = state
+                    } else if error is NotificationError || error is InputError {
+                        // SavePipeline validates and schedules the replacement before touching the prior alert.
+                        alertStates[id] = previousAlertState ?? .scheduled
+                    } else {
                         alertStates[id] = .needsRepair(.system)
                     }
                 } else {
@@ -389,6 +408,7 @@ struct GroupSaveResult: Equatable {
             } else if draft.kind == .reminder {
                 alertStates[id] = alertState(for: error)
             }
+            updateAlertIssue(states: alertStates)
             do {
                 if let capture = try capture(id) { capture.message = error.localizedDescription }
                 try persist()
@@ -426,7 +446,12 @@ struct GroupSaveResult: Equatable {
     }
 
     func complete(_ item: SavedItem) {
-        guard !isSaving, !isRestoring, item.kind == .reminder, item.isReady, item.completedAt == nil else { return }
+        guard item.kind == .reminder, item.isReady, item.completedAt == nil else { return }
+        if isSaving || isRestoring {
+            alertActions.enqueue(.complete(item.id))
+            reportActionIssue("سيُنفّذ إتمام التذكير بعد انتهاء العملية الحالية.")
+            return
+        }
         _ = applyCompletion(item)
     }
 
@@ -541,7 +566,17 @@ struct GroupSaveResult: Equatable {
     func deleteProject(_ project: Project) {
         guard !isBusy else { return }
         do {
-            for item in try items() where item.project == project.name { item.project = nil }
+            let deletedName = project.name
+            for item in try items() where item.project == deletedName { item.project = nil }
+            let decoder = JSONDecoder()
+            let encoder = JSONEncoder()
+            for capture in try captures() where capture.state != .saved {
+                guard let data = capture.reviewDraftData,
+                      var draft = try? decoder.decode(ItemDraft.self, from: data),
+                      draft.project == deletedName else { continue }
+                draft.project = nil
+                capture.reviewDraftData = try encoder.encode(draft)
+            }
             context.delete(project); try persist()
         } catch { errorMessage = error.localizedDescription }
     }
@@ -587,6 +622,113 @@ struct GroupSaveResult: Equatable {
             .appendingPathComponent(BackupExporter.suggestedFilename(for: format))
         try data.write(to: url, options: .atomic)
         return url
+    }
+
+    func importBackup(from url: URL) async throws -> BackupImportResult {
+        guard !isBusy, !recorder.isRecording else { throw BackupImportError.busy }
+        let data = try await Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            return try Data(contentsOf: url)
+        }.value
+        return try await importBackup(data: data)
+    }
+
+    func importBackup(data: Data) async throws -> BackupImportResult {
+        guard !isBusy, !recorder.isRecording else { throw BackupImportError.busy }
+        isRestoring = true
+        defer {
+            isRestoring = false
+            Task {
+                await processQueue()
+                await drainAlertActions()
+            }
+        }
+
+        let snapshot = try BackupExporter.decodeAndValidate(data)
+        var existingProjects = Set(try projectNames())
+        var existingIDs = Set(try items().map(\.id))
+
+        var addedProjects = 0
+        for name in snapshot.projects where existingProjects.insert(name).inserted {
+            context.insert(Project(name: name))
+            addedProjects += 1
+        }
+
+        var addedItems = 0
+        var skippedItems = 0
+        var newlyAddedReminders: [SavedItem] = []
+
+        for exportItem in snapshot.items {
+            if existingIDs.contains(exportItem.id) {
+                skippedItems += 1
+                continue
+            }
+            let draft = ItemDraft(
+                transcript: exportItem.transcript,
+                kind: exportItem.kind,
+                title: exportItem.title,
+                project: exportItem.project,
+                due: exportItem.due,
+                notes: exportItem.notes,
+                alertType: exportItem.kind == .reminder ? exportItem.alertType : .notification
+            )
+            let saved = SavedItem(
+                id: exportItem.id,
+                draft: draft,
+                createdAt: exportItem.createdAt,
+                audioFilename: nil
+            )
+            saved.completedAt = exportItem.completedAt
+            saved.isReady = true
+            context.insert(saved)
+            existingIDs.insert(exportItem.id)
+            addedItems += 1
+
+            if saved.kind != .reminder {
+                alertStates[saved.id] = .notApplicable
+            } else if saved.completedAt != nil {
+                alertStates[saved.id] = .completed
+            } else {
+                newlyAddedReminders.append(saved)
+            }
+        }
+
+        try persist()
+
+        var scheduledAlerts = 0
+        var failedAlerts = 0
+        let now = Date()
+        for reminder in newlyAddedReminders {
+            if let due = reminder.due, due > now {
+                do {
+                    try await notifications.schedule(
+                        id: reminder.id,
+                        title: reminder.title,
+                        due: due,
+                        alertType: reminder.alertType
+                    )
+                    alertStates[reminder.id] = .scheduled
+                    scheduledAlerts += 1
+                } catch {
+                    alertStates[reminder.id] = alertState(for: error)
+                    failedAlerts += 1
+                }
+            } else {
+                alertStates[reminder.id] = .unknown
+            }
+        }
+
+        updateAlertIssue(states: alertStates)
+        return BackupImportResult(
+            addedProjects: addedProjects,
+            addedItems: addedItems,
+            skippedItems: skippedItems,
+            scheduledAlerts: scheduledAlerts,
+            failedAlerts: failedAlerts
+        )
     }
 
     func audioURL(id: UUID) throws -> URL {

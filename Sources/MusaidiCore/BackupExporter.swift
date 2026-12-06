@@ -56,7 +56,48 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public enum BackupImportError: Error, LocalizedError, Equatable {
+    case fileTooLarge
+    case invalidFile
+    case unsupportedSchemaVersion(Int)
+    case invalidItem(String)
+    case busy
+
+    public var errorDescription: String? {
+        switch self {
+        case .fileTooLarge:
+            return "حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (20 ميجابايت)."
+        case .invalidFile:
+            return "تعذّرت قراءة ملف النسخة الاحتياطية. تأكد من اختيار ملف JSON صالح من مساعدي."
+        case .unsupportedSchemaVersion(let version):
+            return "إصدار النسخة الاحتياطية (\(version)) غير مدعوم في هذا الإصدار."
+        case .invalidItem(let reason):
+            return reason
+        case .busy:
+            return "لا يمكن استيراد النسخة الاحتياطية أثناء التسجيل أو المعالجة الحالية."
+        }
+    }
+}
+
+public struct BackupImportResult: Equatable, Sendable {
+    public let addedProjects: Int
+    public let addedItems: Int
+    public let skippedItems: Int
+    public let scheduledAlerts: Int
+    public let failedAlerts: Int
+
+    public init(addedProjects: Int, addedItems: Int, skippedItems: Int, scheduledAlerts: Int, failedAlerts: Int) {
+        self.addedProjects = addedProjects
+        self.addedItems = addedItems
+        self.skippedItems = skippedItems
+        self.scheduledAlerts = scheduledAlerts
+        self.failedAlerts = failedAlerts
+    }
+}
+
 public enum BackupExporter {
+    public static let maxImportBytes = 20 * 1024 * 1024
+
     public enum ExportFormat: String, Sendable {
         case json
         case markdown
@@ -80,6 +121,90 @@ public enum BackupExporter {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(BackupSnapshot.self, from: data)
+    }
+
+    public static func decodeAndValidate(_ data: Data) throws -> BackupSnapshot {
+        guard data.count <= maxImportBytes else { throw BackupImportError.fileTooLarge }
+        let snapshot: BackupSnapshot
+        do {
+            snapshot = try decodeJSON(data)
+        } catch {
+            throw BackupImportError.invalidFile
+        }
+        guard snapshot.schemaVersion == 1 else {
+            throw BackupImportError.unsupportedSchemaVersion(snapshot.schemaVersion)
+        }
+
+        var normalizedProjects: [String] = []
+        var seenProjects = Set<String>()
+        for rawProject in snapshot.projects {
+            let project = rawProject.trimmed
+            guard !project.isEmpty, project.count <= 100 else {
+                throw BackupImportError.invalidItem("اسم مشروع غير صالح داخل النسخة الاحتياطية.")
+            }
+            if seenProjects.insert(project).inserted {
+                normalizedProjects.append(project)
+            }
+        }
+
+        var normalizedItems: [ExportItem] = []
+        normalizedItems.reserveCapacity(snapshot.items.count)
+        for item in snapshot.items {
+            let title = item.title.trimmed
+            guard !title.isEmpty, title.count <= 300 else {
+                throw BackupImportError.invalidItem("يحتوي أحد العناصر على عنوان غير صالح.")
+            }
+            let transcript = item.transcript.trimmed
+            guard !transcript.isEmpty, item.transcript.count <= 20_000 else {
+                throw BackupImportError.invalidItem("النص الأصلي غير صالح لعنصر «\(title)».")
+            }
+            let normalizedNotes: String?
+            if let rawNotes = item.notes {
+                guard rawNotes.count <= 20_000 else {
+                    throw BackupImportError.invalidItem("محتوى «\(title)» يتجاوز الحد الأقصى المسموح.")
+                }
+                let trimmedNotes = rawNotes.trimmed
+                normalizedNotes = trimmedNotes.isEmpty ? nil : rawNotes
+            } else {
+                normalizedNotes = nil
+            }
+            if item.kind != .reminder, item.due != nil {
+                throw BackupImportError.invalidItem("العنصر «\(title)» ليس تذكيرًا ولا يقبل موعدًا.")
+            }
+            let normalizedProject: String?
+            if let rawProject = item.project?.trimmed, !rawProject.isEmpty {
+                guard rawProject.count <= 100 else {
+                    throw BackupImportError.invalidItem("اسم المشروع غير صالح لعنصر «\(title)».")
+                }
+                normalizedProject = rawProject
+                if seenProjects.insert(rawProject).inserted {
+                    normalizedProjects.append(rawProject)
+                }
+            } else {
+                normalizedProject = nil
+            }
+            normalizedItems.append(
+                ExportItem(
+                    id: item.id,
+                    createdAt: item.createdAt,
+                    kind: item.kind,
+                    title: title,
+                    transcript: item.transcript,
+                    notes: normalizedNotes,
+                    project: normalizedProject,
+                    due: item.kind == .reminder ? item.due : nil,
+                    completedAt: item.completedAt,
+                    alertType: item.kind == .reminder ? item.alertType : .notification
+                )
+            )
+        }
+
+        return BackupSnapshot(
+            schemaVersion: snapshot.schemaVersion,
+            exportedAt: snapshot.exportedAt,
+            projects: normalizedProjects,
+            items: normalizedItems
+        )
     }
 
     public static func renderMarkdown(_ snapshot: BackupSnapshot) -> String {

@@ -197,7 +197,7 @@ struct ItemDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.action)
-            .disabled(store.isSaving || store.isRestoring)
+            .disabled(store.isStartingRecording || store.isAssisting || store.isFinishingRecording)
 
             Menu {
                 Button("بعد ساعة", systemImage: "hourglass") { snooze(to: QuickSnooze.plusOneHour()) }
@@ -217,7 +217,7 @@ struct ItemDetailView: View {
             }
             .buttonStyle(.bordered)
             .tint(Theme.action)
-            .disabled(store.isBusy)
+            .disabled(store.isStartingRecording || store.isAssisting || store.isFinishingRecording)
         }
     }
 
@@ -510,23 +510,36 @@ struct ContentEditPreview: View {
             .navigationTitle("معاينة التعديل")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
-                VStack {
-                    if store.recorder.isRecording {
-                        Button("إيقاف وإرسال", systemImage: "stop.fill") { store.recorder.stop() }
-                            .buttonStyle(MusaidiPrimaryButtonStyle())
-                    } else if store.contentSession(item)?.candidate != nil {
-                        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-                        layout {
-                            Button("قبول") { Task { if await store.acceptContentEdit(item) { dismiss() } } }
-                                .buttonStyle(MusaidiPrimaryButtonStyle())
+                VStack(spacing: 0) {
+                    Divider().overlay(Theme.border)
+                    VStack(spacing: 10) {
+                        if store.recorder.isRecording {
+                            HStack(spacing: 12) {
+                                Button("إيقاف وإرسال", systemImage: "stop.fill") { store.recorder.stop() }
+                                    .buttonStyle(MusaidiPrimaryButtonStyle())
+                                Button("إلغاء", role: .cancel) { store.recorder.stop(.cancelled) }
+                                    .buttonStyle(.bordered)
+                                    .tint(Theme.secondaryInk)
+                                    .musaidiTouchTarget(minHeight: 44)
+                            }
+                        } else if store.contentSession(item)?.candidate != nil {
+                            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+                            layout {
+                                Button("قبول") { Task { if await store.acceptContentEdit(item) { dismiss() } } }
+                                    .buttonStyle(MusaidiPrimaryButtonStyle())
+                                Button("رفض", role: .destructive) { store.rejectContentEdit(item); dismiss() }
+                                Button("تنقيح", systemImage: "mic") { Task { await store.startContentEdit(item, voice: true) } }
+                            }.disabled(store.isBusy)
+                        } else if !store.isAssisting, store.contentSession(item) != nil {
+                            Button("إعادة المحاولة") { Task { await store.processContentEdit(item) } }
                             Button("رفض", role: .destructive) { store.rejectContentEdit(item); dismiss() }
-                            Button("تنقيح", systemImage: "mic") { Task { await store.startContentEdit(item, voice: true) } }
-                        }.disabled(store.isBusy)
-                    } else if !store.isAssisting, store.contentSession(item) != nil {
-                        Button("إعادة المحاولة") { Task { await store.processContentEdit(item) } }
-                        Button("رفض", role: .destructive) { store.rejectContentEdit(item); dismiss() }
+                        }
                     }
-                }.buttonStyle(.bordered).padding(12).frame(maxWidth: .infinity).background(.regularMaterial)
+                    .buttonStyle(.bordered)
+                    .padding(12)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.background)
+                }
             }
             .toolbar { Button("إغلاق") { dismiss() }.disabled(store.recorder.isRecording || store.isAssisting) }
             .interactiveDismissDisabled(store.recorder.isRecording || store.isAssisting)

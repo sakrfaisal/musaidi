@@ -211,6 +211,11 @@ import Testing
         var diffProject = baseDraft; diffProject.project = "العمل"
         #expect(!diffProject.hasOnlyChecklistModifications(from: baseDraft))
 
+        // AlertType modified
+        let reminderBase = ItemDraft(transcript: "تذكير", kind: .reminder, title: "موعد", project: nil, due: Date(), notes: "- [ ] تحضير", alertType: .notification)
+        var diffAlert = reminderBase; diffAlert.alertType = .alarm
+        #expect(!diffAlert.hasOnlyChecklistModifications(from: reminderBase))
+
         // Text content modified
         var diffText = baseDraft; diffText.notes = "- [ ] خبز بلدي\n- [ ] حليب"
         #expect(!diffText.hasOnlyChecklistModifications(from: baseDraft))

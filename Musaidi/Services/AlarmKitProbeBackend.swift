@@ -49,7 +49,7 @@ import SwiftUI
         }
         let attributes = AlarmAttributes(
             presentation: AlarmPresentation(alert: alert, countdown: .init(title: "غفوة · مساعدي")),
-            metadata: MusaidiAlarmMetadata(title: "اختبار منبّه مساعدي"), tintColor: Color.blue)
+            metadata: MusaidiAlarmMetadata(title: "اختبار منبّه مساعدي"), tintColor: Theme.action)
         let configuration = AlarmManager.AlarmConfiguration(
             countdownDuration: Alarm.CountdownDuration(preAlert: nil, postAlert: snoozeDuration),
             schedule: .fixed(due), attributes: attributes, sound: .default)

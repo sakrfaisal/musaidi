@@ -150,7 +150,8 @@ extension ItemDraft {
               kind == baseline.kind,
               title == baseline.title,
               project == baseline.project,
-              due == baseline.due else {
+              due == baseline.due,
+              alertType == baseline.alertType else {
             return false
         }
         if notes == baseline.notes { return true }

@@ -155,15 +155,13 @@ enum AudioFiles {
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     private(set) var isPaused: Bool = false
+    private(set) var isPlaying: Bool = false
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
 
     /// Backwards compatibility for PendingRow and existing code
     var captureID: UUID? { currentID }
-
-    /// Indicates whether any audio is currently playing
-    var isPlaying: Bool { player?.isPlaying == true }
 
     deinit {
         progressTask?.cancel()
@@ -222,6 +220,7 @@ enum AudioFiles {
             duration = audio.duration
             currentTime = 0
             isPaused = false
+            isPlaying = true
             setupObservers()
             startProgressUpdates()
         } catch {
@@ -236,6 +235,7 @@ enum AudioFiles {
         player.pause()
         currentTime = player.currentTime
         isPaused = true
+        isPlaying = false
         progressTask?.cancel()
         progressTask = nil
     }
@@ -246,6 +246,7 @@ enum AudioFiles {
         player.rate = playbackRate.rawValue
         guard player.play() else { return }
         isPaused = false
+        isPlaying = true
         startProgressUpdates()
     }
 
@@ -268,6 +269,7 @@ enum AudioFiles {
 
     /// Stops playback and deactivates the audio session cleanly
     func stop() {
+        isPlaying = false
         progressTask?.cancel()
         progressTask = nil
         removeObservers()

@@ -21,22 +21,20 @@ extension AppStore {
                 isStartingRecording = true
                 defer { isStartingRecording = false }
                 guard await recorder.permission() else { throw CocoaError(.userCancelled) }
-                if let candidate = session.candidate {
-                    session.history.append(String(decoding: try JSONEncoder().encode(candidate), as: UTF8.self))
-                }
-                session.requestedAt = Date()
-                session.command = "نفذ الأمر الصوتي على المسودة الحالية مع حفظ البنود غير المطلوبة."
-                session.candidate = nil
-                session.error = nil
+                let priorEditData = item.editData
                 let filename = AudioFiles.filename(for: UUID())
-                let previousFilename = session.audioFilename
-                session.audioFilename = filename
-                item.editData = try JSONEncoder().encode(session); try persist()
-                try AudioFiles.remove(previousFilename)
+                let url = try AudioFiles.url(for: filename)
                 playback.stop()
-                editRecordingID = item.id; editAudioFilename = filename
-                do { try recorder.start(url: AudioFiles.url(for: filename)) }
-                catch { editRecordingID = nil; editAudioFilename = nil; throw error }
+                editRecordingID = item.id
+                editAudioFilename = filename
+                editPreRecordingSessionData = priorEditData
+                do { try recorder.start(url: url) }
+                catch {
+                    editRecordingID = nil
+                    editAudioFilename = nil
+                    editPreRecordingSessionData = nil
+                    throw error
+                }
             } else {
                 item.editData = try JSONEncoder().encode(session); try persist()
                 await processContentEdit(item)
@@ -49,11 +47,14 @@ extension AppStore {
         isAssisting = true
         defer { isAssisting = false; Task { await processQueue() } }
         do {
-            let audio = try session.audioFilename.map { filename in
-                let url = try AudioFiles.url(for: filename)
-                try AudioFiles.validateRecording(at: url)
-                return try Data(contentsOf: url)
-            }
+            let audioURL = try session.audioFilename.map { try AudioFiles.url(for: $0) }
+            let audio: Data? = try await {
+                guard let audioURL else { return nil }
+                return try await Task.detached(priority: .userInitiated) {
+                    try AudioFiles.validateRecording(at: audioURL)
+                    return try Data(contentsOf: audioURL)
+                }.value
+            }()
             var snapshot = session.baseline
             if let previous = session.history.last,
                let edit = try? JSONDecoder().decode(ContentEdit.self, from: Data(previous.utf8)) {

@@ -49,7 +49,9 @@ struct ItemEditor: View {
         guard let entryReview, let capture = try? store.capture(id) else { return false }
         return entryReview != ReviewSnapshot(capture)
     }
-    private var isSavedItem: Bool { (try? store.capture(id))?.state == .saved }
+    private var isSavedItem: Bool {
+        (try? store.capture(id))?.state == .saved || (try? store.item(id))?.isReady == true
+    }
     private var isCompleted: Bool { (try? store.item(id))?.completedAt != nil }
     private var needsDate: Bool { kind == .reminder && !isCompleted && (!dateConfirmed || due <= Date()) }
     private var missingProject: Bool { !project.isEmpty && !projects.contains { $0.name == project } }
@@ -564,6 +566,7 @@ struct ItemEditor: View {
         Task {
             if let updated = await store.answerReview(id: id, draft: draft, answer: answer, retry: retry) {
                 title = updated.title; notes = updated.notes ?? ""; kind = updated.kind
+                alertType = updated.alertType
                 project = updated.project ?? ""
                 if let date = updated.due { due = date; dateConfirmed = true }
                 else { dateConfirmed = false }

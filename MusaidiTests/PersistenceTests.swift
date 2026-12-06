@@ -277,7 +277,7 @@ import MusaidiCore
         #expect(item.title == original.title)
         #expect(abs((item.due ?? .distantPast).timeIntervalSince(originalDue)) < 1)
         #expect(item.isReady)
-        #expect(notifications.scheduleCalls == [capture.id, capture.id])
+        #expect(notifications.scheduleCalls == [capture.id])
         // The original notification was never canceled before the failed replacement.
         #expect(notifications.pending.contains(capture.id))
 
@@ -327,12 +327,12 @@ import MusaidiCore
         notifications.scheduleCalls.removeAll()
         queue.enqueue(.snooze(capture.id, due: Date().addingTimeInterval(7200)))
         await store.drainAlertActions()
-        // One attempt plus one restore attempt; the action is not dropped.
-        #expect(notifications.scheduleCalls == [capture.id, capture.id])
+        // SavePipeline validates/schedules once without duplicating restore scheduling; the action stays queued.
+        #expect(notifications.scheduleCalls == [capture.id])
         #expect(queue.actions.count == 1)
 
         try await Task.sleep(for: .milliseconds(80))
-        #expect(notifications.scheduleCalls == [capture.id, capture.id])
+        #expect(notifications.scheduleCalls == [capture.id])
     }
 
     @Test func networkTimeoutKeepsCaptureQueuedWithArabicRetryMessage() async throws {
@@ -498,6 +498,7 @@ import MusaidiCore
             store.recordingID = id
             store.recorder.onFinish?(reason)
             store.recorder.onFinish?(.submitted)
+            try await waitUntil { !store.isFinishingRecording }
             #expect(capture.state == expected)
             await store.processQueue() // Finish the offline handoff before the next independent recording.
             #expect(FileManager.default.fileExists(atPath: url.path))
@@ -509,6 +510,7 @@ import MusaidiCore
         store.context.insert(interrupted)
         try store.context.save()
         store.retry(interrupted)
+        try await waitUntil { !store.isFinishingRecording }
         #expect(interrupted.state == .review)
         #expect(store.errorMessage != nil)
     }
@@ -701,6 +703,307 @@ import MusaidiCore
         #expect(retried.savedCount == 2)
         #expect(retried.remaining.isEmpty)
         #expect(try store.items().count == 2)
+    }
+
+    @Test func cancelledRecordingDeletesCaptureAndAudioWithoutProcessing() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        var proposalCalls = 0
+        let store = AppStore(
+            container: container,
+            notifications: Notifications(),
+            connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+            proposalProvider: { input, _, _, _ in
+                proposalCalls += 1
+                return Proposal(transcript: input.text ?? "", type: .note, title: "لن يُحفظ",
+                                project: nil, due: nil, confidence: 1, question: nil)
+            }
+        )
+        await store.activate()
+
+        let id = UUID()
+        let filename = AudioFiles.filename(for: id)
+        let url = try AudioFiles.url(for: filename)
+        defer { try? AudioFiles.remove(filename) }
+        try writeRecording(to: url, seconds: 1.5)
+        let capture = Capture(id: id, audioFilename: filename, state: .recording)
+        store.context.insert(capture)
+        try store.context.save()
+        store.recordingID = id
+
+        store.recorder.onFinish?(RecordingEnd.cancelled)
+        await store.processQueue()
+
+        #expect(try store.capture(id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(store.recordingID == nil)
+        #expect(!store.isFinishingRecording)
+        #expect(!store.isProcessing)
+        #expect(try store.items().isEmpty)
+        #expect(proposalCalls == 0)
+    }
+
+    @Test func cancelledEditRecordingDeletesAudioWithoutProcessing() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        var editCalls = 0
+        let store = AppStore(
+            container: container,
+            notifications: Notifications(),
+            connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+            contentEditProvider: { _, draft in
+                editCalls += 1
+                return ContentEdit(title: draft.title, notes: draft.notes ?? "")
+            }
+        )
+        await store.activate()
+
+        let draft = ItemDraft(transcript: "أصل", kind: .note, title: "ملاحظة", project: nil, due: nil, notes: "تفاصيل")
+        let item = SavedItem(id: UUID(), draft: draft)
+        let sessionFilename = AudioFiles.filename(for: UUID())
+        let sessionURL = try AudioFiles.url(for: sessionFilename)
+        defer { try? AudioFiles.remove(sessionFilename) }
+        try writeRecording(to: sessionURL, seconds: 1.2)
+        let session = ContentSession(baseline: draft, command: "تعديل صوتي", audioFilename: sessionFilename)
+        item.editData = try JSONEncoder().encode(session)
+        item.isReady = true
+        store.context.insert(item)
+        try store.context.save()
+
+        store.editRecordingID = item.id
+        store.editAudioFilename = sessionFilename
+
+        store.recorder.onFinish?(RecordingEnd.cancelled)
+
+        #expect(!FileManager.default.fileExists(atPath: sessionURL.path))
+        #expect(store.editRecordingID == nil)
+        #expect(store.editAudioFilename == nil)
+        #expect(store.contentSession(item)?.audioFilename == nil)
+        #expect(editCalls == 0)
+    }
+
+    @Test func multiItemCapturePreservesPerItemAlertTypeWithoutBleed() async throws {
+        let (store, _) = try makeStore()
+        let root = Capture(text: "حط منبه الساعة 7 للفجر، وذكرني اشتري قهوة الساعة 5", state: .queued)
+        store.context.insert(root); try store.context.save()
+
+        let future1 = "2030-01-04T07:00:00+03:00"
+        let future2 = "2030-01-04T17:00:00+03:00"
+        let analysis = AnalysisResult(
+            transcript: root.text!,
+            items: [
+                Proposal(transcript: root.text!, type: .reminder, title: "صلاة الفجر",
+                         notes: "الاستيقاظ", project: nil, due: future1, confidence: 0.99,
+                         question: nil, alertType: .alarm),
+                Proposal(transcript: root.text!, type: .reminder, title: "شراء قهوة",
+                         notes: "قهوة الصباح", project: nil, due: future2, confidence: 0.99,
+                         question: nil, alertType: nil)
+            ]
+        )
+        try await store.applyAnalysis(analysis, capture: root, automatic: true)
+        let drafts = try store.captures().compactMap { store.reviewDraft($0.id) }
+        #expect(drafts.count == 2)
+        #expect(drafts.first(where: { $0.title == "صلاة الفجر" })?.alertType == .alarm)
+        #expect(drafts.first(where: { $0.title == "شراء قهوة" })?.alertType == .notification)
+    }
+
+    @Test func clarificationPreservesManualAlertTypeWhenOmitted() async throws {
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let capture = Capture(text: "مراجعة المشروع", state: .review)
+        capture.message = "متى؟"
+        let manualDraft = ItemDraft(transcript: "مراجعة المشروع", kind: .reminder, title: "مراجعة المشروع",
+                                    project: nil, due: nil, notes: "تفاصيل", alertType: .alarm)
+        capture.reviewDraftData = try JSONEncoder().encode(manualDraft)
+
+        let store = AppStore(
+            container: container,
+            notifications: Notifications(),
+            connectivity: Connectivity(monitoring: false, initiallyOnline: true),
+            analysisProvider: { _, _, _ in
+                AnalysisResult(transcript: "مراجعة المشروع", items: [
+                    Proposal(transcript: "مراجعة المشروع", type: .reminder, title: "مراجعة المشروع",
+                             notes: "تفاصيل", project: nil, due: "2030-01-05T09:00:00+03:00",
+                             confidence: 0.99, question: nil, alertType: nil)
+                ])
+            }
+        )
+        store.context.insert(capture); try store.context.save()
+        let updated = await store.answerReview(id: capture.id, draft: manualDraft, answer: "غداً الساعة 9 صباحاً")
+        #expect(updated?.alertType == .alarm)
+        #expect(store.reviewDraft(capture.id)?.alertType == .alarm)
+    }
+
+    @Test func voiceEditRecordingCancelRestoresPreviousSessionAndDeletesTempFile() throws {
+        let (store, _) = try makeStore()
+        let draft = ItemDraft(transcript: "أصل", kind: .note, title: "عنوان", project: nil, due: nil, notes: "- [ ] بند")
+        let item = SavedItem(id: UUID(), draft: draft)
+        item.isReady = true
+        let initialSession = ContentSession(
+            baseline: draft,
+            candidate: ContentEdit(title: "عنوان محسن", notes: "- [ ] بند محسن"),
+            command: "تحسين"
+        )
+        let encodedInitial = try JSONEncoder().encode(initialSession)
+        item.editData = encodedInitial
+        store.context.insert(item); try store.context.save()
+
+        let tempFilename = AudioFiles.filename(for: UUID())
+        let tempURL = try AudioFiles.url(for: tempFilename)
+        try Data("temp".utf8).write(to: tempURL)
+        defer { try? AudioFiles.remove(tempFilename) }
+
+        store.editRecordingID = item.id
+        store.editAudioFilename = tempFilename
+        store.editPreRecordingSessionData = encodedInitial
+        store.recorder.onFinish?(RecordingEnd.cancelled)
+
+        #expect(store.editRecordingID == nil)
+        #expect(store.editAudioFilename == nil)
+        #expect(!FileManager.default.fileExists(atPath: tempURL.path))
+        #expect(store.contentSession(item)?.candidate?.title == "عنوان محسن")
+        #expect(item.editData == encodedInitial)
+    }
+
+    @Test func deleteProjectClearsProjectFromPendingReviewDraft() throws {
+        let (store, _) = try makeStore()
+        try store.addProject("التطوير")
+        let project = try #require(try store.context.fetch(FetchDescriptor<Project>()).first)
+        let capture = Capture(text: "فكرة جديدة", state: .review)
+        let draft = ItemDraft(transcript: "فكرة جديدة", kind: .idea, title: "فكرة", project: "التطوير", due: nil)
+        capture.reviewDraftData = try JSONEncoder().encode(draft)
+        store.context.insert(capture); try store.context.save()
+
+        store.deleteProject(project)
+        #expect(try store.projectNames().isEmpty)
+        #expect(store.reviewDraft(capture.id)?.project == nil)
+    }
+
+    @Test func completeWhileBusyQueuesAndDrainsAction() async throws {
+        final class SuspendingNotifications: ReminderScheduling {
+            var pending = Set<UUID>()
+            private var resumeSchedule: CheckedContinuation<Void, Never>?
+            private var startSchedule: CheckedContinuation<Void, Never>?
+
+            func schedule(id: UUID, title: String, due: Date) async throws {
+                startSchedule?.resume()
+                startSchedule = nil
+                await withCheckedContinuation { continuation in
+                    resumeSchedule = continuation
+                }
+                pending.insert(id)
+            }
+            func waitUntilSchedulingStarts() async {
+                await withCheckedContinuation { continuation in
+                    startSchedule = continuation
+                }
+            }
+            func finishSchedule() {
+                resumeSchedule?.resume()
+                resumeSchedule = nil
+            }
+            func cancel(id: UUID) { pending.remove(id) }
+        }
+
+        let schema = Schema([Capture.self, SavedItem.self, Project.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let notifications = SuspendingNotifications()
+        let isolatedQueue = AlertActionQueue(url: FileManager.default.temporaryDirectory
+            .appendingPathComponent("complete-queue-\(UUID().uuidString).json"))
+        let store = AppStore(container: container, notifications: notifications, alertActions: isolatedQueue)
+
+        let reminder = SavedItem(id: UUID(), draft: ItemDraft(
+            transcript: "موعد", kind: .reminder, title: "تسليم التقرير", project: nil,
+            due: Date().addingTimeInterval(3600)
+        ))
+        reminder.isReady = true
+        let otherCapture = Capture(text: "موعد آخر", state: .review)
+        store.context.insert(reminder)
+        store.context.insert(otherCapture)
+        try store.context.save()
+
+        let saveTask = Task {
+            await store.save(id: otherCapture.id, draft: ItemDraft(
+                transcript: "موعد آخر", kind: .reminder, title: "متابعة", project: nil,
+                due: Date().addingTimeInterval(7200)
+            ))
+        }
+        await notifications.waitUntilSchedulingStarts()
+        #expect(store.isSaving)
+
+        store.complete(reminder)
+        #expect(reminder.completedAt == nil)
+        #expect(isolatedQueue.actions.map(\.action) == [.complete(reminder.id)])
+
+        notifications.finishSchedule()
+        await saveTask.value
+        try await waitUntil { reminder.completedAt != nil && isolatedQueue.actions.isEmpty }
+        #expect(!notifications.pending.contains(reminder.id))
+        #expect(store.alertState(for: reminder) == .completed)
+    }
+
+    @Test func activateMovesExpiredCommittingReminderBackToReview() async throws {
+        let (store, _) = try makeStore()
+        let capture = Capture(text: "تذكير فائت", state: .committing)
+        let pastDue = Date().addingTimeInterval(-600)
+        let item = SavedItem(id: capture.id, draft: ItemDraft(
+            transcript: "تذكير فائت", kind: .reminder, title: "اتصال مهم", project: nil, due: pastDue
+        ))
+        store.context.insert(capture); store.context.insert(item); try store.context.save()
+
+        await store.activate()
+        #expect(capture.state == .review)
+        #expect(capture.message?.contains("انتهى الموعد") == true)
+        #expect(store.reviewDraft(capture.id)?.title == "اتصال مهم")
+    }
+
+    @Test func importBackupIdempotentlyMergesProjectsAndSchedulesFutureReminders() async throws {
+        let (store, notifications) = try makeStore()
+        let existingID = UUID()
+        let existingItem = SavedItem(id: existingID, draft: ItemDraft(
+            transcript: "موجود مسبقًا", kind: .note, title: "العنوان الأصلي المحفوظ", project: nil, due: nil
+        ))
+        existingItem.isReady = true
+        store.context.insert(existingItem)
+        try store.addProject("العمل")
+        try store.context.save()
+
+        let futureReminderID = UUID()
+        let completedReminderID = UUID()
+        let noteID = UUID()
+        let snapshot = BackupSnapshot(
+            schemaVersion: 1,
+            exportedAt: Date(),
+            projects: ["العمل", "المنزل"],
+            items: [
+                ExportItem(id: existingID, createdAt: Date(), kind: .note, title: "عنوان مستبدل لا يطبق", transcript: "نص جديد"),
+                ExportItem(id: futureReminderID, createdAt: Date(), kind: .reminder, title: "موعد قادم",
+                           transcript: "تذكير قادم", project: "المنزل", due: Date().addingTimeInterval(3600), alertType: .alarm),
+                ExportItem(id: completedReminderID, createdAt: Date(), kind: .reminder, title: "موعد منجز",
+                           transcript: "تذكير منجز", due: Date().addingTimeInterval(7200), completedAt: Date()),
+                ExportItem(id: noteID, createdAt: Date(), kind: .idea, title: "فكرة مستوردة",
+                           transcript: "فكرة رائعة", project: "السفر")
+            ]
+        )
+        let data = try BackupExporter.encodeJSON(snapshot)
+        let report = try await store.importBackup(data: data)
+
+        #expect(report.addedProjects == 2) // "المنزل" and implicit "السفر"
+        #expect(report.addedItems == 3)
+        #expect(report.skippedItems == 1)
+        #expect(report.scheduledAlerts == 1)
+        #expect(report.failedAlerts == 0)
+
+        #expect(try store.item(existingID)?.title == "العنوان الأصلي المحفوظ")
+        #expect(try store.item(futureReminderID)?.isReady == true)
+        #expect(try store.item(futureReminderID)?.alertType == .alarm)
+        #expect(notifications.pending.contains(futureReminderID))
+        #expect(!notifications.pending.contains(completedReminderID))
+        #expect(Set(try store.projectNames()) == Set(["العمل", "المنزل", "السفر"]))
     }
 }
 
@@ -1096,7 +1399,6 @@ private enum PreviousAssistantSchema: VersionedSchema {
             #expect(store.contentSession(item)?.baseline.alertType == .notification)
         }
     }
-
 
 }
 

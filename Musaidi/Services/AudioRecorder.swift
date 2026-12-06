@@ -26,7 +26,7 @@ public enum AudioMeterNormalizer {
 // MARK: - Audio Recorder Service
 
 enum RecordingEnd {
-    case submitted, durationLimit, interrupted, failed
+    case submitted, durationLimit, interrupted, failed, cancelled
 
     var shouldSend: Bool { self == .submitted || self == .durationLimit }
 }
@@ -121,6 +121,8 @@ enum RecordingEnd {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         if reason.shouldSend {
             Haptics.playRecordStop()
+        } else if reason == .cancelled {
+            Haptics.playSelection()
         } else {
             Haptics.playWarning()
         }

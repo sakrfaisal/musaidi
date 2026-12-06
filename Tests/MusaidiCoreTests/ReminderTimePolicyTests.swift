@@ -52,4 +52,21 @@ import Testing
         let group = AnalysisResult(transcript: single.transcript, items: single.items + single.items)
         #expect(ReminderTimePolicy.apply(group, source: group.transcript, capturedAt: date("2026-11-02T10:14:00+03:00"), timeZoneID: "Asia/Riyadh") == group)
     }
+
+    @Test func policyPreservesExplicitAlertType() {
+        let source = "صحّني الساعة 10:30"
+        let alarmInput = AnalysisResult(transcript: source, items: [
+            Proposal(transcript: source, type: .reminder, title: "الاستيقاظ", notes: "مهم", project: nil,
+                     due: "2026-11-03T10:30:00+03:00", confidence: 0.99, question: nil, alertType: .alarm)
+        ])
+        let alarmResolved = ReminderTimePolicy.apply(alarmInput, source: source, capturedAt: date("2026-11-02T10:14:00+03:00"), timeZoneID: "Asia/Riyadh")
+        #expect(alarmResolved.items[0].alertType == .alarm)
+
+        let notifInput = AnalysisResult(transcript: source, items: [
+            Proposal(transcript: source, type: .reminder, title: "مكالمة", notes: "مهم", project: nil,
+                     due: "2026-11-03T10:30:00+03:00", confidence: 0.99, question: nil, alertType: .notification)
+        ])
+        let notifResolved = ReminderTimePolicy.apply(notifInput, source: source, capturedAt: date("2026-11-02T10:14:00+03:00"), timeZoneID: "Asia/Riyadh")
+        #expect(notifResolved.items[0].alertType == .notification)
+    }
 }

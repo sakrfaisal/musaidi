@@ -214,4 +214,56 @@ import AVFoundation
         #expect(coordinator.isPlaying == false)
         #expect(coordinator.currentID == nil)
     }
+
+    @Test func testCoordinatorPlayPauseResumeStopUpdatesIsPlaying() throws {
+        let coordinator = AudioPlaybackCoordinator()
+        let testID = UUID()
+        let filename = AudioFiles.filename(for: testID)
+        let url = try AudioFiles.url(for: filename)
+        defer { try? AudioFiles.remove(filename) }
+
+        var wavData = Data([0x52, 0x49, 0x46, 0x46])
+        var chunkSize: UInt32 = 36 + 32000
+        wavData.append(Data(bytes: &chunkSize, count: 4))
+        wavData.append(contentsOf: [0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20])
+        var subchunk1Size: UInt32 = 16
+        wavData.append(Data(bytes: &subchunk1Size, count: 4))
+        var format: UInt16 = 1
+        var channels: UInt16 = 1
+        var sampleRate: UInt32 = 16000
+        var byteRate: UInt32 = 32000
+        var blockAlign: UInt16 = 2
+        var bitsPerSample: UInt16 = 16
+        wavData.append(Data(bytes: &format, count: 2))
+        wavData.append(Data(bytes: &channels, count: 2))
+        wavData.append(Data(bytes: &sampleRate, count: 4))
+        wavData.append(Data(bytes: &byteRate, count: 4))
+        wavData.append(Data(bytes: &blockAlign, count: 2))
+        wavData.append(Data(bytes: &bitsPerSample, count: 2))
+        wavData.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
+        var dataSize: UInt32 = 32000
+        wavData.append(Data(bytes: &dataSize, count: 4))
+        wavData.append(Data(repeating: 0, count: 32000))
+        try wavData.write(to: url)
+
+        try coordinator.play(id: testID, url: url)
+        #expect(coordinator.isPlaying == true)
+        #expect(coordinator.isPaused == false)
+        #expect(coordinator.isPlaying(id: testID) == true)
+
+        coordinator.pause()
+        #expect(coordinator.isPlaying == false)
+        #expect(coordinator.isPaused == true)
+        #expect(coordinator.isPlaying(id: testID) == false)
+
+        coordinator.resume()
+        #expect(coordinator.isPlaying == true)
+        #expect(coordinator.isPaused == false)
+        #expect(coordinator.isPlaying(id: testID) == true)
+
+        coordinator.stop()
+        #expect(coordinator.isPlaying == false)
+        #expect(coordinator.isPaused == false)
+        #expect(coordinator.currentID == nil)
+    }
 }

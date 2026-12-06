@@ -253,9 +253,9 @@ struct GeminiClientPromptInjectionStressTests {
                 return
             }
 
-            let expected7Fields = Set(["transcript", "type", "title", "notes", "project", "due", "confidence", "question"])
-            #expect(Set(properties.keys) == expected7Fields)
-            #expect(Set(requiredFields) == expected7Fields)
+            let expectedFields = Set(["transcript", "type", "title", "notes", "project", "due", "alertType", "confidence", "question"])
+            #expect(Set(properties.keys) == expectedFields)
+            #expect(Set(requiredFields) == expectedFields)
 
             // Types and nullability
             #expect(properties["transcript"]?["type"] as? String == "STRING")
@@ -264,6 +264,11 @@ struct GeminiClientPromptInjectionStressTests {
 
             let typeEnum = properties["type"]?["enum"] as? [String]
             #expect(Set(typeEnum ?? []) == Set(["reminder", "idea", "note"]))
+
+            let alertTypeEnum = properties["alertType"]?["enum"] as? [String]
+            #expect(Set(alertTypeEnum ?? []) == Set(["notification", "alarm"]))
+            #expect(properties["alertType"]?["type"] as? String == "STRING")
+            #expect(properties["alertType"]?["nullable"] as? Bool == true)
 
             #expect(properties["project"]?["nullable"] as? Bool == true)
             #expect(properties["due"]?["nullable"] as? Bool == true)

@@ -36,7 +36,8 @@ public enum ReminderTimePolicy {
             return Proposal(transcript: proposal.transcript, type: proposal.type, title: proposal.title,
                             notes: proposal.notes, project: proposal.project,
                             due: elapsed ? nil : formatter.string(from: candidate),
-                            confidence: elapsed ? 0 : proposal.confidence, question: question)
+                            confidence: elapsed ? 0 : proposal.confidence, question: question,
+                            alertType: proposal.alertType)
         }
         return AnalysisResult(transcript: result.transcript, items: items)
     }
