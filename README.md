@@ -10,17 +10,17 @@ Musaidi is an Arabic-first iPhone app that turns voice and text into organized n
 
 Screenshots use sample data from the app's debug preview.
 
-## What's new in 1.4.6 · الجديد في 1.4.6
+## What's new in 1.4.8 · الجديد في 1.4.8
 
-- **Durable alerts.** Alert state is independent of whether an item is visible: a reminder that needs repair says so instead of vanishing, completed reminders are never re-armed, and snooze/complete actions taken from a notification survive relaunch.
-- **Two-phase saves.** Editing an existing item schedules the new alert before writing content, and text-only edits no longer reschedule it.
-- **Clear network messages.** Timeouts and dropped connections show a short Arabic message; the capture stays queued on the device and retries automatically.
-- **Swipe to delete review cards.** Drag a card under review to the right to delete it, with confirmation. A group card deletes only its unsaved members.
-- Includes the earlier quick wins: saved items stay visible, completed reminders stay completed, and the alarm screen reports its real state.
+- **Per-item alert type & smarter clarification.** Gemini now classifies `alertType` (`alarm` vs `notification`) per item without cross-bleeding across grouped captures, while preserving user adjustments during clarification and checklist edits.
+- **Reliable recording cancel.** Cancelling either initial capture or voice-edit recording cleanly discards temporary audio and restores any prior draft session.
+- **JSON backup restore.** Settings now supports idempotent JSON backup import alongside JSON/Markdown export, restoring projects and scheduling upcoming reminders automatically.
+- **Floating capsule navigation & unified design.** A four-tab floating capsule (`الآن / المواعيد / المكتبة / الإعدادات`) with terracotta/peach accent (`Theme.action`), pop-to-root on re-tap, Library restricted to Ideas & Notes, and warm terracotta AlarmKit/Live Activity styling.
+- **Non-blocking audio validation & leaner views.** Recording validation runs off the main thread, view bodies avoid redundant draft decodes, and `GeminiClient` reports failover progress across `propose`, `analyze`, and `clarify`.
 
 ## Verification · حالة التحقق
 
-- 196 core tests (`swift test`) and 117 iOS integration tests (`xcodebuild test`) pass.
+- 204 core tests (`swift test`) and 132 iOS integration tests (`xcodebuild test`) pass.
 - AlarmKit behavior on a physical device (same-identifier replacement, snooze, ringing, notification-to-alarm conversion) is **not fully verified** yet. Some device checks passed on iOS 26; others are still pending.
 - iOS 17–25 runtime behavior is **unverified** because no device with an older OS is available.
 
