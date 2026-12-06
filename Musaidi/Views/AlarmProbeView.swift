@@ -62,6 +62,7 @@ struct AlarmProbeView: View {
             }.listRowBackground(Theme.surface)
         }
         .navigationTitle("تجربة المنبّه")
+        .contentMargins(.bottom, 84, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .tint(Theme.action)

@@ -26,7 +26,10 @@ struct ProjectsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        let itemCounts = Dictionary(grouping: items.filter(\.isReady).compactMap(\.project), by: { $0 })
+            .mapValues(\.count)
+
+        return NavigationStack {
             Form {
                 Section {
                     TextField("اسم المشروع", text: $name)
@@ -83,7 +86,7 @@ struct ProjectsView: View {
 
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(project.name).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
-                                Text("\(items.filter { $0.isReady && $0.project == project.name }.count.formatted(.number.locale(Theme.locale))) عناصر")
+                                Text("\(itemCounts[project.name, default: 0].formatted(.number.locale(Theme.locale))) عناصر")
                                     .font(.caption).foregroundStyle(Theme.secondaryInk)
                             }
 

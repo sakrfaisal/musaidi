@@ -212,6 +212,7 @@ struct RemindersView: View {
                 }
             }
             .listStyle(.plain)
+            .contentMargins(.bottom, 84, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .listRowSeparatorTint(Theme.border)

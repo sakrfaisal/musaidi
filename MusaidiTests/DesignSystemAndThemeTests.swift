@@ -237,4 +237,15 @@ import MusaidiCore
         host.view.layoutIfNeeded()
         #expect(host.view.bounds.width >= 0)
     }
+
+    @Test func floatingTabBarHasFourTabsIncludingSettings() {
+        #expect(AppTab.allCases.map(\.title) == ["الآن", "المواعيد", "المكتبة", "الإعدادات"])
+
+        let bar = FloatingTabBar(selection: .constant(.now))
+            .environment(\.layoutDirection, .rightToLeft)
+        let host = UIHostingController(rootView: bar)
+        _ = host.view
+        host.view.layoutIfNeeded()
+        #expect(host.view.bounds.width >= 0)
+    }
 }

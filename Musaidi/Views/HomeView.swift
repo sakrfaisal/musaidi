@@ -57,7 +57,7 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 captureComposer
-                if !Config.isConfigured {
+                if !store.hasAPIConfiguration {
                     Label("خدمة الفهم غير مهيأة. يمكنك حفظ ما في بالك على الجهاز لحين تفعيلها.", systemImage: "key")
                         .font(.footnote).foregroundStyle(Theme.secondaryInk)
                 }
@@ -66,8 +66,9 @@ struct HomeView: View {
                 agendaSection
                 archiveSection
             }
-            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 28)
+            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
         }
+        .contentMargins(.bottom, 84, for: .scrollContent)
         .background(Theme.background)
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
@@ -249,6 +250,7 @@ struct HomeView: View {
                 .padding(.bottom, 6)
             }
             ForEach(pending) { capture in
+                let display = pendingPresentation(for: capture)
                 Button { destination = .capture(capture) } label: {
                     HStack(alignment: .center, spacing: 12) {
                         if capture.state == .processing || capture.state == .recording || (capture.state == .committing && store.isSaving) {
@@ -258,8 +260,8 @@ struct HomeView: View {
                                 .foregroundStyle(Theme.action).frame(width: 24)
                         }
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(pendingTitle(for: capture)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                            Text(pendingSubtitle(for: capture))
+                            Text(display.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                            Text(display.subtitle)
                                 .font(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(Theme.secondaryInk)
@@ -290,20 +292,13 @@ struct HomeView: View {
         }
     }
 
-    private func pendingTitle(for capture: Capture) -> String {
-        if let draftTitle = store.reviewDraft(capture.id)?.title.trimmed, !draftTitle.isEmpty {
-            return draftTitle
-        }
-        return capture.state.presentationTitle
-    }
-
-    private func pendingSubtitle(for capture: Capture) -> String {
-        let hasDraftTitle = store.reviewDraft(capture.id)?.title.trimmed.isEmpty == false
+    private func pendingPresentation(for capture: Capture) -> (title: String, subtitle: String) {
+        let draftTitle = store.reviewDraft(capture.id)?.title.trimmed
+        let hasDraftTitle = draftTitle?.isEmpty == false
+        let title = hasDraftTitle ? draftTitle! : capture.state.presentationTitle
         let detail = capture.message ?? capture.text ?? "حُفظ التسجيل على جهازك"
-        if hasDraftTitle {
-            return "\(capture.state.presentationTitle) · \(detail)"
-        }
-        return detail
+        let subtitle = hasDraftTitle ? "\(capture.state.presentationTitle) · \(detail)" : detail
+        return (title, subtitle)
     }
 
     private var agendaSection: some View {
@@ -466,6 +461,7 @@ struct FocusedRecordingView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var didStart = false
     @State private var starting = true
+    @State private var cancelledWhileStarting = false
     private var previewing = false
     init() {}
     #if DEBUG
@@ -475,40 +471,64 @@ struct FocusedRecordingView: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 16 : 28) {
-                    HStack {
-                        Button("إيقاف وإرسال", systemImage: "chevron.down") { finish() }
-                            .font(.subheadline).musaidiTouchTarget(minHeight: 44).disabled(starting)
-                        Spacer(minLength: 0)
-                    }
+                VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 28) {
                     if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 24) }
                     if starting {
                         ProgressView("جارٍ تجهيز التسجيل…").tint(Theme.action)
                     } else {
                         if previewing {
-                            AudioWaveformVisualizer(level: 0.65).frame(height: dynamicTypeSize.isAccessibilitySize ? 56 : 112)
+                            AudioWaveformVisualizer(level: 0.65).frame(height: dynamicTypeSize.isAccessibilitySize ? 48 : 112)
                         } else {
-                            AudioWaveformVisualizer(recorder: store.recorder).frame(height: dynamicTypeSize.isAccessibilitySize ? 56 : 112)
+                            AudioWaveformVisualizer(recorder: store.recorder).frame(height: dynamicTypeSize.isAccessibilitySize ? 48 : 112)
                         }
                         Text("أنا أستمع").font(.title2.weight(.medium)).foregroundStyle(Theme.ink)
                         RecordingClock(recorder: store.recorder, previewElapsed: previewing ? 18 : nil)
                     }
                     if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 28) }
                 }
-                .padding(.horizontal, 28).padding(.vertical, 16)
+                .padding(.horizontal, 28).padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 16)
                 .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : geometry.size.height, alignment: .top)
             }
         }
         .background(Theme.background.ignoresSafeArea()).tint(Theme.action)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 8) {
-                Button(action: finish) { Label("إيقاف وإرسال", systemImage: "stop.fill") }
-                    .buttonStyle(MusaidiPrimaryButtonStyle()).disabled(starting)
-                    .accessibilityIdentifier("recording.stop")
+            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 10) {
+                let actionsLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                actionsLayout {
+                    Button(action: finish) {
+                        Label("إيقاف وإرسال", systemImage: "stop.fill")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                        .buttonStyle(MusaidiPrimaryButtonStyle())
+                        .disabled(starting)
+                        .accessibilityIdentifier("recording.stop")
+
+                    Button(action: cancel) {
+                        Label("إلغاء", systemImage: "xmark")
+                            .font(.headline)
+                            .foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 10 : 14)
+                            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 50)
+                            .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.border, lineWidth: 1)
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("recording.cancel")
+                    .accessibilityHint("يلغي التسجيل ويحذف الصوت فورًا دون حفظ أو معالجة.")
+                }
+
                 Text(store.connectivity.isOnline ? "يُحفظ التسجيل على جهازك ثم يُرسل إلى Gemini للفهم." : "يُحفظ التسجيل على جهازك وينتظر الاتصال لإرساله إلى Gemini.")
                     .font(.caption).foregroundStyle(Theme.secondaryInk)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            }.padding(.horizontal, 28).padding(.vertical, 16).background(Theme.background)
+            }.padding(.horizontal, 28).padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 10 : 16).background(Theme.background)
         }
         .interactiveDismissDisabled()
         .task {
@@ -518,6 +538,11 @@ struct FocusedRecordingView: View {
             Haptics.prepareRecordStart()
             await store.toggleRecording()
             starting = false
+            if cancelledWhileStarting {
+                store.recorder.stop(.cancelled)
+                dismiss()
+                return
+            }
             if !store.recorder.isRecording { dismiss() }
         }
         .onChange(of: store.recorder.isRecording) { wasRecording, isRecording in
@@ -531,14 +556,25 @@ struct FocusedRecordingView: View {
         store.recorder.stop()
         dismiss()
     }
+
+    private func cancel() {
+        guard !previewing else { return }
+        if starting {
+            cancelledWhileStarting = true
+            return
+        }
+        store.recorder.stop(.cancelled)
+        dismiss()
+    }
 }
 
 private struct RecordingClock: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let recorder: AudioRecorder
     var previewElapsed: TimeInterval? = nil
     var body: some View {
         let seconds = min(120, Int(previewElapsed ?? recorder.elapsed))
-        VStack(spacing: 12) {
+        VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 12) {
             Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
                 .font(.system(.largeTitle, design: .rounded).monospacedDigit()).foregroundStyle(Theme.ink)
                 .environment(\.layoutDirection, .leftToRight)

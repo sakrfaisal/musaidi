@@ -1,16 +1,19 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import MusaidiCore
 
 struct SettingsView: View {
     @AppStorage("appAppearance") private var appearance = AppAppearance.system.rawValue
-    @AppStorage(AssistantPersona.storageKey) private var personaRaw = AssistantPersona.default.rawValue
     @AppStorage(Earcons.defaultsKey) private var earconsEnabled = true
     @AppStorage(Haptics.defaultsKey) private var hapticsEnabled = true
     @Environment(AppStore.self) private var store
     @State private var showingProjects = false
     @State private var showingOnboarding = false
     @State private var exportedFile: ExportedFile?
+    @State private var showingImporter = false
+    @State private var isImporting = false
+    @State private var importSummary: String?
     @State private var exportError: String?
 
     var body: some View {
@@ -43,23 +46,24 @@ struct SettingsView: View {
             // MARK: - Assistant Persona Section (Feature 14)
             Section {
                 ForEach(AssistantPersona.allCases) { option in
+                    let isSelected = store.persona == option
                     Button {
-                        if personaRaw != option.rawValue {
-                            personaRaw = option.rawValue
+                        if !isSelected {
+                            store.persona = option
                             Haptics.playSelection()
                         }
                     } label: {
                         HStack(alignment: .top, spacing: 14) {
                             Image(systemName: option.symbol)
                                 .font(.title3)
-                                .foregroundStyle(personaRaw == option.rawValue ? Theme.action : Theme.ink)
+                                .foregroundStyle(isSelected ? Theme.action : Theme.ink)
                                 .frame(width: 28, height: 28)
                                 .padding(.top, 2)
                                 .accessibilityHidden(true)
 
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(option.title)
-                                    .font(.body.weight(personaRaw == option.rawValue ? .semibold : .regular))
+                                    .font(.body.weight(isSelected ? .semibold : .regular))
                                     .foregroundStyle(Theme.ink)
 
                                 Text(option.description)
@@ -70,7 +74,7 @@ struct SettingsView: View {
 
                             Spacer(minLength: 8)
 
-                            if personaRaw == option.rawValue {
+                            if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.title3)
                                     .foregroundStyle(Theme.action)
@@ -84,7 +88,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(option.title)، \(option.description)")
-                    .accessibilityAddTraits(personaRaw == option.rawValue ? [.isSelected, .isButton] : [.isButton])
+                    .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : [.isButton])
                 }
             } header: {
                 Text("أسلوب المساعد").foregroundStyle(Theme.secondaryInk)
@@ -189,7 +193,7 @@ struct SettingsView: View {
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .disabled(store.isBusy || store.recorder.isRecording)
+                .disabled(store.isBusy || store.recorder.isRecording || isImporting)
 
                 Button {
                     export(.markdown)
@@ -198,17 +202,42 @@ struct SettingsView: View {
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .disabled(store.isBusy || store.recorder.isRecording)
+                .disabled(store.isBusy || store.recorder.isRecording || isImporting)
+
+                Button {
+                    exportError = nil
+                    importSummary = nil
+                    showingImporter = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Label("استيراد نسخة احتياطية (JSON)", systemImage: "doc.badge.arrow.down")
+                        if isImporting {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .disabled(store.isBusy || store.recorder.isRecording || isImporting)
+
+                if let importSummary {
+                    Text(importSummary)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.success)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if let exportError {
                     Text(exportError)
                         .font(.footnote)
                         .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
                 Text("النسخ الاحتياطي والتصدير").foregroundStyle(Theme.secondaryInk)
             } footer: {
-                Text("يصدّر العناصر المحفوظة والمشاريع فقط دون التسجيلات الصوتية، لحفظها في الملفات أو مشاركتها.").foregroundStyle(Theme.secondaryInk)
+                Text("يصدّر العناصر المحفوظة والمشاريع دون التسجيلات الصوتية. عند استيراد ملف JSON تُضاف العناصر الجديدة دون تكرار وتُجدوَل التذكيرات القادمة تلقائيًا.").foregroundStyle(Theme.secondaryInk)
             }.listRowBackground(Theme.surface)
 
             Section {
@@ -238,6 +267,7 @@ struct SettingsView: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 84, for: .scrollContent)
         .background(Theme.background)
         .listRowSeparatorTint(Theme.border)
         .tint(Theme.action)
@@ -247,10 +277,18 @@ struct SettingsView: View {
         .sheet(item: $exportedFile) { file in
             ActivityShareSheet(url: file.url)
         }
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            handleImportSelection(result)
+        }
     }
 
     private func export(_ format: BackupExporter.ExportFormat) {
         exportError = nil
+        importSummary = nil
         do {
             let url = try store.exportBackup(format: format)
             Haptics.playSelection()
@@ -260,12 +298,54 @@ struct SettingsView: View {
         }
     }
 
+    private func handleImportSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            exportError = "تعذّر فتح الملف: \(error.localizedDescription)"
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            isImporting = true
+            exportError = nil
+            importSummary = nil
+            Task {
+                defer { isImporting = false }
+                do {
+                    let report = try await store.importBackup(from: url)
+                    Haptics.playSuccess()
+                    importSummary = Self.formatImportSummary(report)
+                } catch {
+                    Haptics.playWarning()
+                    exportError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private static func formatImportSummary(_ result: BackupImportResult) -> String {
+        var parts: [String] = []
+        parts.append("أُضيف \(result.addedItems.formatted(.number.locale(Theme.locale))) عنصرًا")
+        if result.addedProjects > 0 {
+            parts.append("و\(result.addedProjects.formatted(.number.locale(Theme.locale))) مشروعًا")
+        }
+        if result.skippedItems > 0 {
+            parts.append("وتم تخطي \(result.skippedItems.formatted(.number.locale(Theme.locale))) عنصرًا موجودًا مسبقًا")
+        }
+        var summary = parts.joined(separator: " ") + "."
+        if result.scheduledAlerts > 0 {
+            summary += " جُدوِل \(result.scheduledAlerts.formatted(.number.locale(Theme.locale))) تنبيهًا قادمًا."
+        }
+        if result.failedAlerts > 0 {
+            summary += " تعذّرت جدولة \(result.failedAlerts.formatted(.number.locale(Theme.locale))) تنبيهًا ويمكن إصلاحها من صفحة المواعيد."
+        }
+        return summary
+    }
+
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.7"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.8"
     }
 
     private var appBuild: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "15"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "16"
     }
 }
 

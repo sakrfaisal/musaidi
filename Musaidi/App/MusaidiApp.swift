@@ -189,7 +189,6 @@ import MusaidiCore
                     NavigationStack { ItemDetailView(item: item) }
                 }
             case "projects": ProjectsView()
-            case "settings": NavigationStack { SettingsView() }
             case "onboarding": OnboardingView()
             default: RootView()
             }

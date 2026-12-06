@@ -157,9 +157,6 @@ struct GroupReview: View {
     @Query(sort: \Capture.createdAt) private var captures: [Capture]
     private var members: [Capture] { captures.filter { $0.groupID == groupID } }
     private var source: Capture? { members.first }
-    private var readyMembers: [Capture] {
-        members.filter { store.reviewReadiness($0.id).isReady }
-    }
 
     var body: some View {
         Group {
@@ -168,21 +165,41 @@ struct GroupReview: View {
             } else {
                 reviewBody
             }
-        }.tint(Theme.action)
-            .onDisappear { if let source, store.playback.isPlaying(id: source.id) { store.playback.stop() } }
+        }
+        .tint(Theme.action)
+        .onDisappear { if let source, store.playback.isPlaying(id: source.id) { store.playback.stop() } }
     }
 
     private var reviewBody: some View {
-        NavigationStack {
+        let groupMembers = members
+        let projects = (try? store.projectNames()) ?? []
+        let now = Date()
+        let draftsByID = Dictionary(uniqueKeysWithValues: groupMembers.compactMap { member -> (UUID, ItemDraft)? in
+            guard let data = member.reviewDraftData,
+                  let draft = try? JSONDecoder().decode(ItemDraft.self, from: data) else { return nil }
+            return (member.id, draft)
+        })
+        let readinessByID = Dictionary(uniqueKeysWithValues: groupMembers.map { member in
+            (member.id, store.reviewReadiness(member, projects: projects, now: now))
+        })
+        let readyCount = groupMembers.reduce(0) { count, member in
+            count + (readinessByID[member.id]?.isReady == true ? 1 : 0)
+        }
+
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text("عناصر من مصدر واحد. راجع النوع والمشروع والموعد قبل الحفظ.")
                         .font(.subheadline).foregroundStyle(Theme.secondaryInk)
-                    if let summary { summaryCard(summary) }
-                    if members.isEmpty {
+                    if let summary {
+                        summaryCard(summary, members: groupMembers, draftsByID: draftsByID, hasReadyMembers: readyCount > 0)
+                    }
+                    if groupMembers.isEmpty {
                         EmptyState(title: "لا عناصر في هذه المراجعة", message: "يمكنك إغلاق المراجعة والعودة إلى الالتقاط.", symbol: "checkmark.circle")
                     }
-                    ForEach(members) { capture in captureCard(capture) }
+                    ForEach(groupMembers) { capture in
+                        captureCard(capture, draft: draftsByID[capture.id], readiness: readinessByID[capture.id])
+                    }
                     sourceDisclosure
                     if let playbackError { Text(playbackError).font(.footnote).foregroundStyle(Theme.danger) }
                     if summary == nil, let error = store.errorMessage {
@@ -202,9 +219,9 @@ struct GroupReview: View {
                             if store.isSaving { ProgressView().tint(Theme.onAction) }
                             Text(store.isSaving
                                  ? "جارٍ إتمام الحفظ…"
-                                 : "حفظ العناصر الجاهزة (\(readyMembers.count))")
+                                 : "حفظ العناصر الجاهزة (\(readyCount))")
                         }
-                    }.buttonStyle(MusaidiPrimaryButtonStyle()).disabled(store.isBusy || readyMembers.isEmpty)
+                    }.buttonStyle(MusaidiPrimaryButtonStyle()).disabled(store.isBusy || readyCount == 0)
                     Text("تبقى العناصر التي تحتاج توضيحاً أو تعثر حفظها للمراجعة، ويظهر سبب كل واحدة.")
                         .font(.caption).foregroundStyle(Theme.secondaryInk).multilineTextAlignment(.center)
                 }.padding(.horizontal, 20).padding(.vertical, 12).background(Theme.background)
@@ -215,8 +232,7 @@ struct GroupReview: View {
         }
     }
 
-    private func captureCard(_ capture: Capture) -> some View {
-        let draft = store.reviewDraft(capture.id)
+    private func captureCard(_ capture: Capture, draft: ItemDraft?, readiness: ReviewReadiness?) -> some View {
         return VStack(alignment: .leading, spacing: 8) {
             Button {
                 store.playback.stop()
@@ -242,7 +258,7 @@ struct GroupReview: View {
                     if capture.state == .saved {
                         Label("تم الحفظ", systemImage: "checkmark.circle.fill")
                             .font(.caption).foregroundStyle(Theme.success)
-                    } else if let reason = store.reviewReadiness(capture.id).reason {
+                    } else if let reason = readiness?.reason {
                         Text(reason).font(.footnote).foregroundStyle(Theme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if let message = capture.message?.trimmed, !message.isEmpty {
@@ -258,7 +274,8 @@ struct GroupReview: View {
         }.musaidiCard()
     }
 
-    private func summaryCard(_ result: GroupSaveResult) -> some View {
+    private func summaryCard(_ result: GroupSaveResult, members groupMembers: [Capture],
+                             draftsByID: [UUID: ItemDraft], hasReadyMembers: Bool) -> some View {
         let remaining = result.remaining
         let title = remaining.isEmpty
             ? "حُفظ \(result.savedCount) · اكتملت المراجعة"
@@ -267,9 +284,9 @@ struct GroupReview: View {
             Label(title, systemImage: remaining.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(remaining.isEmpty ? Theme.success : Theme.warning)
-            ForEach(members.filter { remaining[$0.id] != nil }) { capture in
+            ForEach(groupMembers.filter { remaining[$0.id] != nil }) { capture in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(store.reviewDraft(capture.id)?.title ?? capture.text ?? "عنصر")
+                    Text(draftsByID[capture.id]?.title ?? capture.text ?? "عنصر")
                         .font(.footnote.weight(.medium)).foregroundStyle(Theme.ink)
                     Text(remaining[capture.id] ?? "").font(.caption)
                         .foregroundStyle(Theme.secondaryInk)
@@ -277,7 +294,7 @@ struct GroupReview: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !remaining.isEmpty, !readyMembers.isEmpty {
+            if !remaining.isEmpty, hasReadyMembers {
                 Button("إعادة محاولة المتبقي", systemImage: "arrow.clockwise") {
                     Task { summary = await store.saveReady(inGroup: groupID) }
                 }

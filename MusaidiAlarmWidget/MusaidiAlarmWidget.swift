@@ -1,6 +1,7 @@
 import ActivityKit
 import AlarmKit
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @main
@@ -9,10 +10,16 @@ struct MusaidiAlarmWidgets: WidgetBundle {
 }
 
 struct MusaidiAlarmLiveActivity: Widget {
+    private static let alarmTint = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0xEF / 255.0, green: 0x9A / 255.0, blue: 0x71 / 255.0, alpha: 1)
+            : UIColor(red: 0xB6 / 255.0, green: 0x4B / 255.0, blue: 0x28 / 255.0, alpha: 1)
+    })
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AlarmAttributes<MusaidiAlarmMetadata>.self) { context in
             HStack(spacing: 16) {
-                Image(systemName: "alarm.fill").font(.title)
+                Image(systemName: "alarm.fill").font(.title).foregroundStyle(Self.alarmTint)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(context.attributes.metadata?.title ?? "منبّه مساعدي").font(.headline)
                     countdown(context.state.mode)
@@ -23,23 +30,23 @@ struct MusaidiAlarmLiveActivity: Widget {
             .environment(\.layoutDirection, .rightToLeft)
             .environment(\.locale, Locale(identifier: "ar_SA@numbers=latn"))
             .activityBackgroundTint(Color(.secondarySystemBackground))
-            .activitySystemActionForegroundColor(.blue)
+            .activitySystemActionForegroundColor(Self.alarmTint)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Image(systemName: "alarm.fill").foregroundStyle(.blue) }
+                DynamicIslandExpandedRegion(.leading) { Image(systemName: "alarm.fill").foregroundStyle(Self.alarmTint) }
                 DynamicIslandExpandedRegion(.trailing) { countdown(context.state.mode) }
                 DynamicIslandExpandedRegion(.bottom) {
                     Text(context.attributes.metadata?.title ?? "منبّه مساعدي")
                         .environment(\.layoutDirection, .rightToLeft)
                 }
             } compactLeading: {
-                Image(systemName: "alarm.fill").foregroundStyle(.blue)
+                Image(systemName: "alarm.fill").foregroundStyle(Self.alarmTint)
             } compactTrailing: {
                 countdown(context.state.mode).frame(maxWidth: 64)
             } minimal: {
-                Image(systemName: "alarm.fill")
+                Image(systemName: "alarm.fill").foregroundStyle(Self.alarmTint)
             }
-            .keylineTint(.blue)
+            .keylineTint(Self.alarmTint)
         }
     }
 

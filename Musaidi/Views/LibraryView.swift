@@ -21,7 +21,7 @@ struct LibraryView: View {
 
     private var filtered: [SavedItem] {
         items.filter { item in
-            guard item.isReady else { return false }
+            guard item.isReady, item.kind != .reminder else { return false }
             if let kind, item.kind != kind { return false }
 
             if let selectedProject {
@@ -56,7 +56,8 @@ struct LibraryView: View {
             }
             .pickerStyle(.segmented)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+            .listRowSeparator(.hidden)
 
             if !projects.isEmpty {
                 ProjectFilterBar(projects: projects, selectedProject: $selectedProject)
@@ -107,6 +108,7 @@ struct LibraryView: View {
             }
         }
         .listStyle(.plain)
+        .contentMargins(.bottom, 84, for: .scrollContent)
         .headerProminence(.increased)
         .textCase(nil)
         .scrollContentBackground(.hidden)

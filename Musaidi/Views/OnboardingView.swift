@@ -259,6 +259,8 @@ struct OnboardingView: View {
                 .padding(.vertical, 6)
                 .background(Theme.warning.opacity(0.12), in: Capsule())
             }
+            .buttonStyle(.plain)
+            .musaidiTouchTarget(minHeight: 44)
             .accessibilityLabel("الإذن مرفوض، انقر لفتح الإعدادات لتفعيله")
 
         case .notDetermined:
@@ -272,6 +274,8 @@ struct OnboardingView: View {
                     .padding(.vertical, 7)
                     .background(Theme.action, in: Capsule())
             }
+            .buttonStyle(.plain)
+            .musaidiTouchTarget(minHeight: 44)
             .accessibilityLabel("\(actionTitle)، طلب إذن النظام")
         }
     }
@@ -288,12 +292,8 @@ struct OnboardingView: View {
                     Image(systemName: "arrow.forward")
                         .font(.headline)
                 }
-                .foregroundStyle(Theme.onAction)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 52)
-                .background(Theme.action, in: RoundedRectangle(cornerRadius: 16))
-                .shadow(color: Theme.action.opacity(0.25), radius: 8, x: 0, y: 4)
             }
+            .buttonStyle(MusaidiPrimaryButtonStyle())
             .padding(.horizontal, 20)
             .padding(.top, 12)
             .padding(.bottom, 8)
@@ -317,7 +317,7 @@ struct OnboardingView: View {
     @MainActor
     private func refreshPermissions() async {
         // 1. Microphone
-        switch AVAudioSession.sharedInstance().recordPermission {
+        switch AVAudioApplication.shared.recordPermission {
         case .granted:
             micStatus = .granted
         case .denied:
