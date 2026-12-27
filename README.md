@@ -1,5 +1,10 @@
 # Musaidi · مساعدي
 
+[![Core checks](https://github.com/sakrfaisal/musaidi/actions/workflows/ci.yml/badge.svg)](https://github.com/sakrfaisal/musaidi/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sakrfaisal/musaidi?style=flat-square&color=2563eb)](https://github.com/sakrfaisal/musaidi/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-iOS%2017%2B%20%C2%B7%20SwiftUI-f05138?style=flat-square)](README.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0d9488?style=flat-square)](LICENSE)
+
 Musaidi is an Arabic-first iPhone app that turns voice and text into organized notes, task lists, and reminders. It saves each capture locally, sends it to Gemini for interpretation, and offers a review when a proposal needs clarification.
 
 **مساعدي** تطبيق iPhone بواجهة عربية يحوّل التسجيلات الصوتية والنص إلى ملاحظات وقوائم مهام وتذكيرات. يحفظ الإدخال على الجهاز، ويستخدم Gemini لفهمه، ويعرض النتيجة للمراجعة عند الحاجة.
